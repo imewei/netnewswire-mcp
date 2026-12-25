@@ -141,7 +141,7 @@ async function run() {
 
   const serverInfo = initData?.serverInfo as Record<string, string>;
   assert(serverInfo?.name === "NetNewsWire", `Server name is "NetNewsWire" (got "${serverInfo?.name}")`);
-  assert(serverInfo?.version === "0.2.0", `Server version is "0.2.0" (got "${serverInfo?.version}")`);
+  assert(serverInfo?.version === "0.2.1", `Server version is "0.2.1" (got "${serverInfo?.version}")`);
 
   // Send initialized notification
   sendNotification("notifications/initialized");
