@@ -75,15 +75,14 @@ export interface ArticleSummary {
   summary?: string;
 }
 
-/** `newestFirst` sorts by published date, or arrival date if there is none. */
+/** `newestFirst` sorts by the date NetNewsWire sorts by (articleDate in scripts.ts). */
 export function parseArticles(raw: string, newestFirst = false): ArticleSummary[] {
   const rows: { time: number; article: ArticleSummary }[] = [];
   for (const line of raw.split(RECORD_END)) {
     if (!line.startsWith("ARTICLE:")) continue;
     const parts = line.substring(8).split(FIELD_SEP);
-    const arrived = parseDateStamp(parts[9]);
     rows.push({
-      time: (parseDateStamp(parts[8]) ?? arrived)?.getTime() ?? 0,
+      time: parseDateStamp(parts[8])?.getTime() ?? 0,
       article: {
         id: parts[0] ?? "",
         title: parts[1] ?? "",
@@ -93,7 +92,7 @@ export function parseArticles(raw: string, newestFirst = false): ArticleSummary[
         datePublished: parts[5] ?? "",
         feed: parts[6] ?? "",
         feedUrl: parts[7] ?? "",
-        dateArrived: arrived?.toISOString() ?? "",
+        dateArrived: parseDateStamp(parts[9])?.toISOString() ?? "",
         summary: parts[10] || undefined,
       },
     });

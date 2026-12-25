@@ -32,7 +32,9 @@ export async function runAppleScript(
       "osascript",
       ["-e", `${RUNNING_GUARD}\n${script}`],
       {
-        maxBuffer: 10 * 1024 * 1024, // 10MB — articles can be large
+        // A date search returns up to `limit` rows per feed before trimming:
+        // 8 MB for 274 feeds. Exceeding this fails the whole call.
+        maxBuffer: 100 * 1024 * 1024,
         timeout,
       }
     );
@@ -48,7 +50,7 @@ export async function runAppleScript(
       throw new Error(NOT_RUNNING);
     }
     if (killed) {
-      throw new Error(`AppleScript timed out after ${timeout / 1000}s.`);
+      throw new Error(`AppleScript timed out after ${timeout / 1000}s. If it was marking articles, some may already be marked; it is safe to repeat the call.`);
     }
     throw new Error(`AppleScript error: ${stderr?.trim() || message}`);
   }

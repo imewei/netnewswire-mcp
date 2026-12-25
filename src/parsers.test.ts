@@ -101,12 +101,12 @@ describe("parseArticles", () => {
     ]);
   });
 
-  it("sorts newest first across feeds, using arrival when unpublished", () => {
+  it("sorts newest first across feeds by the sort date, not the arrival date", () => {
     const row = (id: string, published: string, arrived: string) =>
       record(`ARTICLE:${id}|t|u|false|false|d|f|fu|${published}|${arrived}|`);
     const raw =
       row("old", "2026-9-30-0", "2026-12-25-0") +
-      row("undated", "", "2026-12-2-0") +
+      row("undated", "2026-12-2-0", "2026-12-2-0") +
       row("late", "2026-12-10-7200", "2026-12-25-0") +
       row("early", "2026-12-10-900", "2026-12-25-0");
     const ids = (newestFirst: boolean) => parseArticles(raw, newestFirst).map((a) => a.id);

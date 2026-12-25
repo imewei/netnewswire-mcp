@@ -30,6 +30,13 @@ describe("scripts.markArticles", () => {
       expect(s).not.toContain("id of a");
     });
 
+    it("keeps going after one article fails, and counts it", () => {
+      const s = scripts.markArticles(["a", "b"], "read");
+      expect(s).toMatch(
+        /try\s+set read of \(article id wantedId of nthFeed\) to true[\s\S]*set failCount to failCount \+ 1\s+end try/
+      );
+    });
+
     it("compares IDs case-sensitively", () => {
       // YouTube IDs, for example, can differ only in case.
       expect(scripts.markArticles(["a"], "read")).toContain("considering case");
@@ -56,7 +63,7 @@ describe("scripts.markArticles", () => {
 
     it("returns the MARKED: prefix the server.ts parser expects", () => {
       const s = scripts.markArticles(["abc"], "starred");
-      expect(s).toContain('return "MARKED:" & matchCount');
+      expect(s).toContain('return "MARKED:" & matchCount & "/" & failCount');
     });
 
     it("scales totalIds correctly with batch size", () => {
@@ -257,11 +264,13 @@ describe("scripts.getArticles publishedSince", () => {
     expect(s).toContain("on makeDate(y, m, d, secs)");
   });
 
-  it("stops at the first older article, using arrival when unpublished", () => {
+  it("stops at the first older article, by the date NetNewsWire sorts by", () => {
     const s = scripts.getArticles({ publishedSince: since, unreadOnly: true });
     expect(s).toContain(
-      "if my articleDate(published date of r, arrived date of r) < sinceDate then exit repeat"
+      "if my articleDate(published date of r, modified date of r, arrived date of r) < sinceDate then exit repeat"
     );
+    // published, then modified, then arrived: any other order stops too early.
+    expect(s).toMatch(/return published\s+if modified is not missing value then return modified\s+return arrived/);
     expect(s).toContain("if read of r is false then");
     expect(s).not.toContain("whose");
     expect(scripts.getArticles({ unreadOnly: true })).not.toContain("sinceDate");
@@ -295,6 +304,24 @@ describe("scripts.markAllRead", () => {
     const s = scripts.markAllRead({ feedUrl: "u", arrivedUntil: new Date(2026, 11, 24, 0, 0, 59) });
     expect(s).toContain("arrived date of r < cutoffDate");
     expect(s).toContain("set cutoffDate to my makeDate(2026, 12, 24, 60)");
+  });
+
+  it("matches the folder and feed case-sensitively, as there is no undo", () => {
+    expect(scripts.markAllRead({ folderName: "ai" })).toMatch(
+      /considering case[\s\S]*if name of fld is "ai" then[\s\S]*end considering/
+    );
+    expect(scripts.markAllRead({ feedUrl: "u" })).toMatch(
+      /considering case\s+if url of r is wantedUrl/
+    );
+  });
+
+  it("stops before the subprocess timeout and says so", () => {
+    const s = scripts.markAllRead({ feedUrl: "u" });
+    const seconds = Number(s.match(/secondsSince\(startTime\) > (\d+)/)?.[1]);
+    expect(seconds).toBeGreaterThan(0);
+    expect(seconds).toBeLessThan(300);
+    expect(s).toContain("if outOfTime then exit repeat");
+    expect(s).toContain('return "MARKED:" & markedCount & "/" & failCount & "/" & outOfTime');
   });
 
   it("reports an unknown feed or folder, and re-raises systemic errors", () => {
@@ -451,7 +478,7 @@ describe("generated AppleScript", () => {
       const stack: string[] = [];
       for (const line of s.split("\n").map((l) => l.trim())) {
         const open = line.match(/^(tell|repeat|try$|with timeout|if .* then$|considering|on (?!error)\w+)/)?.[1];
-        const close = line.match(/^end (tell|repeat|try|timeout|if|considering|joinRow|feedsWithUrl|dateStamp|makeDate|articleDate)$/)?.[1];
+        const close = line.match(/^end (tell|repeat|try|timeout|if|considering|joinRow|feedsWithUrl|dateStamp|makeDate|articleDate|secondsSince)$/)?.[1];
         if (open) stack.push(open.split(" ")[0] === "if" ? "if" : open.split(" ").pop()!);
         if (close) expect(stack.pop()).toBe(close);
       }

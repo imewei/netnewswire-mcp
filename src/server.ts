@@ -12,7 +12,15 @@ function toDate(iso: string): Date {
 const isoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}(T.+)?$/, "Use an ISO 8601 date or date-time")
-  .refine((s) => !Number.isNaN(toDate(s).getTime()), "Not a valid date");
+  .refine((s) => {
+    // Date turns 2026-02-30 into March 2, so check the calendar day itself.
+    const day = new Date(`${s.slice(0, 10)}T00:00Z`);
+    return (
+      !Number.isNaN(toDate(s).getTime()) &&
+      !Number.isNaN(day.getTime()) &&
+      day.toISOString().startsWith(s.slice(0, 10))
+    );
+  }, "Not a valid date");
 
 export function createServer(): McpServer {
   const server = new McpServer({
@@ -70,7 +78,7 @@ function registerTools(server: McpServer): void {
       publishedSince: isoDate
         .optional()
         .describe(
-          "Only articles published at or after this ISO 8601 date or date-time, newest first across all matching feeds. A bare date means local midnight. Articles without a published date use their arrival date"
+          "Only articles published at or after this ISO 8601 date or date-time, newest first across all matching feeds. A bare date means local midnight. Articles without a published date use their modified date, then their arrival date"
         ),
       limit: z
         .number()
@@ -179,15 +187,16 @@ function registerTools(server: McpServer): void {
         scripts.markArticles(articleIds, action, feedUrl),
         { timeoutMs: 300_000 }
       );
-      const count = Number(raw.match(/MARKED:(\d+)/)?.[1] ?? 0);
-      const missing = new Set(articleIds).size - count;
+      const [count, failed] = raw.substring("MARKED:".length).split("/").map(Number);
+      const missing = new Set(articleIds).size - count! - failed!;
       return {
         content: [
           {
             type: "text",
-            text: `Marked ${count} article(s) as ${action}.${missing > 0 ? ` ${missing} ID(s) not found.` : ""}`,
+            text: `Marked ${count} article(s) as ${action}.${failed ? ` ${failed} could not be marked.` : ""}${missing > 0 ? ` ${missing} ID(s) not found.` : ""}`,
           },
         ],
+        isError: failed! > 0,
       };
     }
   );
@@ -201,12 +210,12 @@ function registerTools(server: McpServer): void {
         .string()
         .min(1)
         .optional()
-        .describe("Feed to mark. Give either feedUrl or folderName, not both"),
+        .describe("Feed to mark, exactly as listed. Give either feedUrl or folderName, not both"),
       folderName: z
         .string()
         .min(1)
         .optional()
-        .describe("Folder to mark. Give either feedUrl or folderName, not both"),
+        .describe("Folder to mark, exactly as listed (case-sensitive). Give either feedUrl or folderName, not both"),
       arrivedUntil: isoDate
         .optional()
         .describe(
@@ -235,15 +244,20 @@ function registerTools(server: McpServer): void {
           isError: true,
         };
       }
-      const [marked, unread] = raw.substring("MARKED:".length).split("/").map(Number);
+      const [marked, failed, outOfTime] = raw.substring("MARKED:".length).split("/");
+      const problems =
+        (failed !== "0" ? ` ${failed} could not be marked.` : "") +
+        (outOfTime === "true"
+          ? " Stopped early to avoid a timeout and more may be unread: repeat the call to continue."
+          : "");
       return {
         content: [
           {
             type: "text",
-            text: `Marked ${marked} article(s) as read.${marked! < unread! ? ` ${unread! - marked!} could not be marked.` : ""}`,
+            text: `Marked ${marked} article(s) as read.${problems}`,
           },
         ],
-        isError: marked! < unread!,
+        isError: problems !== "",
       };
     }
   );

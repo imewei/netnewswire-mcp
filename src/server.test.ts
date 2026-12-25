@@ -88,7 +88,7 @@ describe("argument checks, before any AppleScript runs", () => {
     }
   );
 
-  it.each(["yesterday", "2026-13-45", "12/24/2026"])("rejects the date %s", async (date) => {
+  it.each(["yesterday", "2026-13-45", "12/24/2026", "2026-02-30", "2026-02-30T10:00:00Z"])("rejects the date %s", async (date) => {
     const result = await call("mark_all_read", { feedUrl: "u", arrivedUntil: date });
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toMatch(/ISO 8601|Not a valid date/);

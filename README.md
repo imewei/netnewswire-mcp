@@ -105,7 +105,7 @@ Returns `{id, title, url, read, starred, datePublished, feed, feedUrl, dateArriv
 
 Which articles you get depends on `publishedSince`:
 
-- **With it:** the newest articles across all matching feeds, newest first. Articles without a published date use their arrival date. This reads every matching feed, which takes several seconds on a library of a few hundred feeds. Add `folderName` or `feedUrl` to make it faster.
+- **With it:** the newest articles across all matching feeds, newest first. Articles without a published date use their modified date, then their arrival date, as NetNewsWire does. This reads every matching feed, which takes several seconds on a library of a few hundred feeds. Add `folderName` or `feedUrl` to make it faster.
 - **Without it:** articles feed by feed, newest first within each feed, until `limit` is reached. This is fast, but they are **not** the newest across all feeds.
 
 An article can arrive days after its published date, so `publishedSince` can miss new arrivals. Use `unreadOnly` to catch those.
@@ -143,12 +143,12 @@ Reports how many articles were marked and how many IDs were not found.
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `feedUrl` | string | | Give either this or `folderName`, not both |
-| `folderName` | string | | |
+| `folderName` | string | | Case-sensitive here, unlike in `get_articles` |
 | `arrivedUntil` | string | everything | Only articles that arrived at or before this ISO 8601 date or date-time. A bare date means the start of that day |
 
 Marks articles you may never have seen, and there is no undo. To mark only articles from a list, use `mark_articles`. To mark a whole feed after scanning it, pass the latest `dateArrived` from the scan as `arrivedUntil`, so anything that arrived afterwards stays unread.
 
-It cannot mark the whole library at once.
+It cannot mark the whole library at once. With a very large backlog it stops after 4 minutes and says so; repeat the call to continue.
 
 ### `subscribe`
 

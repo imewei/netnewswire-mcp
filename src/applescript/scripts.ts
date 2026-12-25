@@ -74,7 +74,7 @@ ${JOIN_ROW}`;
       true,
       // Feeds are newest first, so nothing after this one can qualify.
       opts.publishedSince &&
-        "my articleDate(published date of r, arrived date of r) < sinceDate"
+        "my articleDate(published date of r, modified date of r, arrived date of r) < sinceDate"
     );
     // With a date, the caller sorts across feeds, and the first `limit` of each
     // feed always contain the newest `limit` overall.
@@ -103,7 +103,7 @@ ${forEachFeed(opts, body)}
 end tell
 ${JOIN_ROW}
 ${opts.feedUrl ? FEEDS_WITH_URL : ""}
-${opts.publishedSince ? MAKE_DATE + ARTICLE_DATE : ""}`;
+${opts.publishedSince ? MAKE_DATE : ""}`;
   },
 
   /**
@@ -222,6 +222,7 @@ ${feedUrl ? FEEDS_WITH_URL : ""}`,
 tell application "NetNewsWire"
   set totalIds to ${articleIds.length}
   set matchCount to 0
+  set failCount to 0
   set wantedIds to {${wantedIds}}
   set foundIds to {}
   with timeout of 300 seconds
@@ -235,11 +236,16 @@ tell application "NetNewsWire"
             repeat with wantedId in wantedIds
               set wantedId to wantedId as text
               if feedIds contains {wantedId} then
-                set ${property} of (article id wantedId of nthFeed) to ${value}
-                if foundIds does not contain {wantedId} then
-                  set end of foundIds to wantedId
-                  set matchCount to matchCount + 1
-                end if
+                try
+                  set ${property} of (article id wantedId of nthFeed) to ${value}
+                  if foundIds does not contain {wantedId} then
+                    set end of foundIds to wantedId
+                    set matchCount to matchCount + 1
+                  end if
+                on error errMsg number errNum
+                  ${RERAISE_SYSTEMIC}
+                  set failCount to failCount + 1
+                end try
               end if
             end repeat
           end considering
@@ -258,7 +264,7 @@ tell application "NetNewsWire"
       end repeat
     end repeat
   end timeout
-  return "MARKED:" & matchCount
+  return "MARKED:" & matchCount & "/" & failCount
 end tell
 ${feedUrl ? FEEDS_WITH_URL : ""}`;
   },
@@ -267,8 +273,10 @@ ${feedUrl ? FEEDS_WITH_URL : ""}`;
    * Mark every unread article of one feed or folder as read, optionally only
    * those that arrived at or before `arrivedUntil`.
    *
-   * Writes by `article id`, like markArticles. Errors on single articles are
-   * skipped and show up as MARKED being lower than the unread total.
+   * Writes by `article id`, like markArticles, and counts single articles that
+   * fail. Stops after MARK_ALL_SECONDS, so that the caller learns what was
+   * marked instead of getting a timeout. Matches names case-sensitively: there
+   * is no undo for marking "AI" when "ai" was meant.
    */
   markAllRead: (opts: {
     feedUrl?: string;
@@ -279,35 +287,45 @@ ${feedUrl ? FEEDS_WITH_URL : ""}`;
     const cutoff =
       opts.arrivedUntil && new Date(opts.arrivedUntil.getTime() + 1000);
     const body = `
+        if outOfTime then exit repeat
         set feedCount to feedCount + 1
         repeat with r in (get properties of every article of nthFeed)
           if read of r is false${cutoff ? " and arrived date of r < cutoffDate" : ""} then
-            set unreadCount to unreadCount + 1
+            if my secondsSince(startTime) > ${MARK_ALL_SECONDS} then
+              set outOfTime to true
+              exit repeat
+            end if
             try
               set wantedId to id of r
               set read of (article id wantedId of nthFeed) to true
               set markedCount to markedCount + 1
             on error errMsg number errNum
               ${RERAISE_SYSTEMIC}
+              set failCount to failCount + 1
             end try
           end if
         end repeat`;
     return `
 tell application "NetNewsWire"
   set feedCount to 0
-  set unreadCount to 0
-  set markedCount to 0${
+  set markedCount to 0
+  set failCount to 0
+  set outOfTime to false
+  set startTime to my secondsSince(missing value)${
     cutoff
       ? `
   set cutoffDate to ${makeDate(cutoff)}`
       : ""
   }
   with timeout of 300 seconds
+  considering case
 ${forEachFeed(opts, body)}
+  end considering
   end timeout
   if feedCount is 0 then return "ERROR:No matching feed or folder found"
-  return "MARKED:" & markedCount & "/" & unreadCount
+  return "MARKED:" & markedCount & "/" & failCount & "/" & outOfTime
 end tell
+${SECONDS_SINCE}
 ${opts.feedUrl ? FEEDS_WITH_URL : ""}
 ${cutoff ? MAKE_DATE : ""}`;
   },
@@ -504,7 +522,9 @@ on feedsWithUrl(acct, wantedUrl)
   set matches to {}
   tell application "NetNewsWire"
     repeat with r in (get properties of allFeeds of acct)
-      if url of r is wantedUrl then set end of matches to feed id (id of r) of acct
+      considering case
+        if url of r is wantedUrl then set end of matches to feed id (id of r) of acct
+      end considering
     end repeat
   end tell
   return matches
@@ -563,12 +583,18 @@ on makeDate(y, m, d, secs)
   return theDate
 end makeDate`;
 
-/** The date NetNewsWire sorts by: many articles have no published date. */
-const ARTICLE_DATE = `
-on articleDate(published, arrived)
-  if published is missing value then return arrived
-  return published
-end articleDate`;
+/** markAllRead's time budget, well inside the 300 s after which Node kills osascript. */
+const MARK_ALL_SECONDS = 240;
+
+/**
+ * Clock for MARK_ALL_SECONDS: the current date for `missing value`, else the
+ * seconds since then. A handler, so `current date` is not sent to NetNewsWire.
+ */
+const SECONDS_SINCE = `
+on secondsSince(startTime)
+  if startTime is missing value then return current date
+  return (current date) - startTime
+end secondsSince`;
 
 /** An article filter, as a `whose` clause and as a test on record `r`. */
 interface ArticleTest {
@@ -614,7 +640,7 @@ function articleRows(
               }
               if ${recordMatches} then
                 if aFeedUrl is "" then set {aFeed, aFeedUrl} to {name of nthFeed, url of nthFeed}
-                set output to output & "ARTICLE:" & my joinRow({id of r, title of r, url of r, read of r, starred of r, published date of r, aFeed, aFeedUrl, my dateStamp(published date of r), my dateStamp(arrived date of r)${
+                set output to output & "ARTICLE:" & my joinRow({id of r, title of r, url of r, read of r, starred of r, published date of r, aFeed, aFeedUrl, my dateStamp(my articleDate(published date of r, modified date of r, arrived date of r)), my dateStamp(arrived date of r)${
                   withSummary ? ", summary of r" : ""
                 }})
                 set ${counter} to ${counter} + 1
@@ -643,6 +669,13 @@ on joinRow(rowValues)
   set AppleScript's text item delimiters to character id 31
   return (cells as text) & character id 30
 end joinRow
+
+on articleDate(published, modified, arrived)
+  -- The date NetNewsWire sorts by (logicalDatePublished in Article.swift).
+  if published is not missing value then return published
+  if modified is not missing value then return modified
+  return arrived
+end articleDate
 
 on dateStamp(d)
   if d is missing value then return ""
