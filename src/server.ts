@@ -17,7 +17,7 @@ const isoDate = z
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "NetNewsWire",
-    version: "0.1.4",
+    version: "0.2.0",
   });
 
   registerTools(server);
