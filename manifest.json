@@ -27,7 +27,7 @@
     },
     {
       "name": "get_articles",
-      "description": "Fetch articles with filters: unread, starred, by feed, or recent."
+      "description": "Fetch articles with filters: unread, starred, by feed or folder."
     },
     {
       "name": "read_article",

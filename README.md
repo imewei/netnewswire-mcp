@@ -19,7 +19,7 @@ Download the `.mcpb` file from [Releases](https://github.com/jellllly420/netnews
 ### Option 2: Build from Source
 
 ```bash
-git clone https://github.com/jellllly420/netnewswire-mcp.git
+git clone https://github.com/imewei/netnewswire-mcp.git
 cd netnewswire-mcp
 npm install
 npm run build
