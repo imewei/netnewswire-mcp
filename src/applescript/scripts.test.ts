@@ -14,33 +14,25 @@ import { scripts } from "./scripts.js";
 describe("scripts.markArticles", () => {
   // ── Performance-critical structure (regression tests for #2, #4) ─────
   describe("performance structure", () => {
-    it("uses a `whose` clause to push the ID filter into NetNewsWire", () => {
-      const s = scripts.markArticles(["abc"], "starred");
-      // Filtering must happen inside `every article of nthFeed whose (...)`
-      // so NNW does the comparison natively rather than us doing one
-      // Apple Event per article (the cause of the original timeout).
-      expect(s).toContain('every article of nthFeed whose (id is "abc")');
-    });
-
-    it("does not fall back to per-article `id of a is` iteration", () => {
+    it("writes by exact article ID, never through a `whose` selection", () => {
+      // `every article whose (id is A or id is B)` can return articles that
+      // were not asked for when several share a date, so it would mark the
+      // wrong ones and still report the right count.
       const s = scripts.markArticles(["a", "b"], "starred");
-      // The pre-fix shape was `repeat with a in every article ... if id of a is`.
-      // Any regression that brings that pattern back will reintroduce the
-      // 30s-timeout bug on large libraries.
-      expect(s).not.toMatch(/repeat with a in every article[\s\S]*if id of a is/);
+      expect(s).toContain('set wantedIds to {"a", "b"}');
+      expect(s).toContain("set starred of (article id wantedId of nthFeed) to true");
+      expect(s).not.toContain("whose");
     });
 
-    it("OR-chains multiple IDs inside the whose clause", () => {
-      const s = scripts.markArticles(["a", "b", "c"], "starred");
-      expect(s).toContain('whose (id is "a" or id is "b" or id is "c")');
+    it("reads each feed's IDs in one Apple Event", () => {
+      const s = scripts.markArticles(["a"], "starred");
+      expect(s).toContain("set feedIds to id of every article of nthFeed");
+      expect(s).not.toContain("id of a");
     });
 
-    it("does NOT use the `is in {...}` membership operator", () => {
-      // NetNewsWire's scripting layer silently returns no matches for
-      // `whose id is in {...}`. Locked down so a future "cleanup" that
-      // looks more idiomatic doesn't silently break the tool.
-      const s = scripts.markArticles(["a", "b"], "starred");
-      expect(s).not.toMatch(/whose [^()]*is in \{/);
+    it("compares IDs case-sensitively", () => {
+      // YouTube IDs, for example, can differ only in case.
+      expect(scripts.markArticles(["a"], "read")).toContain("considering case");
     });
 
     it("wraps the work in `with timeout of 300 seconds`", () => {
@@ -71,9 +63,9 @@ describe("scripts.markArticles", () => {
       const ids = Array.from({ length: 50 }, (_, i) => `id-${i}`);
       const s = scripts.markArticles(ids, "starred");
       expect(s).toContain("set totalIds to 50");
-      // First and last IDs make it into the chain.
-      expect(s).toContain('id is "id-0"');
-      expect(s).toContain('id is "id-49"');
+      // First and last IDs make it into the list.
+      expect(s).toContain('"id-0"');
+      expect(s).toContain('"id-49"');
     });
   });
 
@@ -108,32 +100,32 @@ describe("scripts.markArticles", () => {
   describe("action mapping", () => {
     it("read sets the read property to true", () => {
       const s = scripts.markArticles(["x"], "read");
-      expect(s).toContain("set read of a to true");
+      expect(s).toContain("set read of (article id wantedId of nthFeed) to true");
     });
 
     it("unread sets the read property to false", () => {
       const s = scripts.markArticles(["x"], "unread");
-      expect(s).toContain("set read of a to false");
+      expect(s).toContain("set read of (article id wantedId of nthFeed) to false");
     });
 
     it("starred sets the starred property to true", () => {
       const s = scripts.markArticles(["x"], "starred");
-      expect(s).toContain("set starred of a to true");
+      expect(s).toContain("set starred of (article id wantedId of nthFeed) to true");
     });
 
     it("unstarred sets the starred property to false", () => {
       const s = scripts.markArticles(["x"], "unstarred");
-      expect(s).toContain("set starred of a to false");
+      expect(s).toContain("set starred of (article id wantedId of nthFeed) to false");
     });
 
     it("read action does NOT touch starred", () => {
       const s = scripts.markArticles(["x"], "read");
-      expect(s).not.toContain("set starred of a to");
+      expect(s).not.toContain("set starred of");
     });
 
     it("starred action does NOT touch read", () => {
       const s = scripts.markArticles(["x"], "starred");
-      expect(s).not.toContain("set read of a to");
+      expect(s).not.toContain("set read of");
     });
   });
 
@@ -141,27 +133,27 @@ describe("scripts.markArticles", () => {
   describe("id escaping", () => {
     it("escapes double quotes in IDs", () => {
       const s = scripts.markArticles(['id with "quotes"'], "starred");
-      expect(s).toContain('id is "id with \\"quotes\\""');
+      expect(s).toContain('{"id with \\"quotes\\""');
     });
 
     it("escapes backslashes in IDs", () => {
       // JS literal "a\\b" is the 3-char string a\b. After escape it's a\\b
-      // in AppleScript source, which is `id is "a\\\\b"` in JS source.
+      // in AppleScript source, which is `"a\\\\b"` in JS source.
       const s = scripts.markArticles(["a\\b"], "starred");
-      expect(s).toContain('id is "a\\\\b"');
+      expect(s).toContain('{"a\\\\b"');
     });
 
     it("preserves realistic URL-style IDs without mangling", () => {
       const id = "http://example.com/feed/article-1.html";
       const s = scripts.markArticles([id], "read");
-      expect(s).toContain(`id is "${id}"`);
+      expect(s).toContain(`{"${id}"}`);
     });
 
     it("escapes both backslashes and quotes correctly when both appear", () => {
       // JS string: a\"b → escape to a\\\"b in AppleScript source.
       // (backslash is escaped first, then quote)
       const s = scripts.markArticles(['a\\"b'], "starred");
-      expect(s).toContain('id is "a\\\\\\"b"');
+      expect(s).toContain('{"a\\\\\\"b"');
     });
   });
 });
@@ -192,50 +184,42 @@ describe("scripts.listFeeds", () => {
 });
 
 describe("scripts.getArticles", () => {
-  it("filters at the NetNewsWire level when unreadOnly is set", () => {
-    const s = scripts.getArticles({ unreadOnly: true });
-    expect(s).toContain("id of (every article of nthFeed whose (read is false))");
+  it("keeps only unread articles when unreadOnly is set", () => {
+    expect(scripts.getArticles({ unreadOnly: true })).toContain("if read of r is false then");
   });
 
-  it("filters at the NetNewsWire level when starredOnly is set", () => {
-    const s = scripts.getArticles({ starredOnly: true });
-    expect(s).toContain("id of (every article of nthFeed whose (starred is true))");
+  it("keeps only starred articles when starredOnly is set", () => {
+    expect(scripts.getArticles({ starredOnly: true })).toContain("if starred of r is true then");
   });
 
   it("applies both filters when unreadOnly and starredOnly are set", () => {
     const s = scripts.getArticles({ unreadOnly: true, starredOnly: true });
-    expect(s).toContain("whose (read is false and starred is true)");
+    expect(s).toContain("if read of r is false and starred of r is true then");
   });
 
-  it("reads properties in bulk, never one article at a time", () => {
-    // Each `title of a` makes NNW re-query the whole feed from its database.
+  it("reads each feed in one event, so fields cannot be paired with another article", () => {
+    // NNW returns same-date articles in a different order for every Apple
+    // Event, so lists from separate events must never be joined by position.
     for (const s of [
       scripts.getArticles({}),
       scripts.getArticles({ unreadOnly: true }),
       scripts.searchArticles("foo"),
     ]) {
-      expect(s).not.toMatch(/\b(id|title|url|summary|read|starred|date|feed) of a\b/);
-      // `get` would evaluate the specifier to a list and break the bulk read.
-      expect(s).not.toContain("(get every article");
+      expect(s).toContain("repeat with r in (get properties of every article of nthFeed)");
+      expect(s).not.toMatch(/\b(id|title|url|summary|read|starred|date) of (\(?every|\(?articles|a\b)/);
       expect(s).toContain("on joinRow(rowValues)");
     }
-  });
-
-  it("only requests the needed range when unfiltered", () => {
-    const s = scripts.getArticles({ limit: 3 });
-    expect(s).toContain("title of (articles 1 thru takeCount of nthFeed)");
-    expect(s).not.toContain("title of (every article");
-  });
-
-  it("fails rather than pairing IDs with another article's fields", () => {
-    expect(scripts.getArticles({})).toContain("idsAfter is not aIds");
-    // Search swallows per-feed errors, so it must re-raise this one.
-    expect(scripts.searchArticles("foo")).toContain("errNum is 1001");
+    // `whose` may only be counted: the articles it returns can be wrong.
+    for (const s of [scripts.getArticles({ unreadOnly: true }), scripts.searchArticles("foo")]) {
+      const whose = s.match(/every article of nthFeed whose/g) ?? [];
+      expect(whose).toHaveLength(1);
+      expect(s).toMatch(/if \(count of \(every article of nthFeed whose \(.*\)\)\) > 0 then/);
+    }
   });
 
   it("scopes by feed URL when feedUrl is given", () => {
     const s = scripts.getArticles({ feedUrl: "https://example.com/feed.xml" });
-    expect(s).toContain('if url of nthFeed is "https://example.com/feed.xml"');
+    expect(s).toContain('repeat with nthFeed in my feedsWithUrl(acct, "https://example.com/feed.xml")');
   });
 
   it("scopes by folder name when folderName is given", () => {
@@ -255,7 +239,7 @@ describe("scripts.getArticles", () => {
 
   it("escapes feed URLs containing quotes", () => {
     const s = scripts.getArticles({ feedUrl: 'https://e.com/"x"' });
-    expect(s).toContain('if url of nthFeed is "https://e.com/\\"x\\""');
+    expect(s).toContain('my feedsWithUrl(acct, "https://e.com/\\"x\\"")');
   });
 
   it("emits the ARTICLE: record prefix the parser expects", () => {
@@ -267,40 +251,13 @@ describe("scripts.getArticles", () => {
 describe("scripts.readArticle", () => {
   // ── Performance-critical structure (pre-emptive fix mirroring #2 / #4) ─
   //
-  // The pre-fix shape was:
-  //   repeat with acct in every account
-  //     repeat with nthFeed in allFeeds of acct
-  //       repeat with a in every article of nthFeed
-  //         if id of a is "..." then ...
-  //
-  // That's one Apple Event per article per property access — vulnerable
-  // to the same -1712 / 60s Node-subprocess timeout that markArticles
-  // and searchArticles hit on large libraries with a cold cache. The fix
-  // mirrors markArticles: push the predicate into NNW via `whose`, wrap
-  // in `with timeout`, and add per-feed `on error` handling that
-  // re-raises systemic codes.
+  // The original shape compared `id of a` one article at a time: one Apple
+  // Event per article, which timed out on large libraries.
   describe("performance structure", () => {
-    it("uses a `whose` clause to push the ID filter into NetNewsWire", () => {
+    it("looks the article up by ID and reads it as one record", () => {
       const s = scripts.readArticle("abc-123");
-      // The filter must run inside NNW (one Apple Event per feed), not
-      // out here (one Apple Event per article).
-      expect(s).toContain('every article of nthFeed whose (id is "abc-123")');
-    });
-
-    it("does not fall back to per-article `id of a is` iteration", () => {
-      const s = scripts.readArticle("abc");
-      // Pre-fix anti-pattern: `repeat with a in every article ... if id of a is`.
-      // Reintroducing it would put us back at the 60s subprocess timeout
-      // on cold-cache reads.
-      expect(s).not.toMatch(/repeat with a in every article[\s\S]*if id of a is/);
-    });
-
-    it("does NOT use the `is in {...}` membership operator", () => {
-      // NetNewsWire's scripting layer silently returns no matches for
-      // `whose id is in {...}`. Locked down so a future refactor doesn't
-      // reach for it as the "obvious" replacement.
-      const s = scripts.readArticle("abc");
-      expect(s).not.toMatch(/whose [^()]*is in \{/);
+      expect(s).toContain('set a to properties of (article id "abc-123" of nthFeed)');
+      expect(s).not.toContain("whose");
     });
 
     it("wraps the work in `with timeout of 300 seconds`", () => {
@@ -363,22 +320,22 @@ describe("scripts.readArticle", () => {
 
   // ── ID escaping (injection / quoting safety) ─────────────────────────
   describe("id escaping", () => {
-    it("escapes double quotes in the article ID inside the whose clause", () => {
+    it("escapes double quotes in the article ID", () => {
       const s = scripts.readArticle('a"b');
-      expect(s).toContain('whose (id is "a\\"b")');
+      expect(s).toContain('article id "a\\"b"');
     });
 
     it("escapes backslashes in the article ID", () => {
       // JS literal "a\\b" is the 3-char string a\b. After escape it's a\\b
       // in AppleScript source, which is `"a\\\\b"` in JS source.
       const s = scripts.readArticle("a\\b");
-      expect(s).toContain('whose (id is "a\\\\b")');
+      expect(s).toContain('article id "a\\\\b"');
     });
 
     it("preserves realistic URL-style IDs without mangling", () => {
       const id = "http://example.com/feed/article-1.html";
       const s = scripts.readArticle(id);
-      expect(s).toContain(`whose (id is "${id}")`);
+      expect(s).toContain(`article id "${id}"`);
     });
   });
 
@@ -393,14 +350,26 @@ describe("scripts.readArticle", () => {
 
 describe("feedUrl scoping for read and mark", () => {
   it("skips other feeds when feedUrl is given", () => {
-    const guard = 'if url of nthFeed is "https://e.com/\\"x\\"" then';
+    const guard = 'repeat with nthFeed in my feedsWithUrl(acct, "https://e.com/\\"x\\"")';
     expect(scripts.readArticle("x", 'https://e.com/"x"')).toContain(guard);
     expect(scripts.markArticles(["x"], "read", 'https://e.com/"x"')).toContain(guard);
   });
 
+  it("finds the feed with one Apple Event, and only then defines the handler", () => {
+    for (const s of [
+      scripts.getArticles({ feedUrl: "u" }),
+      scripts.readArticle("x", "u"),
+      scripts.markArticles(["x"], "read", "u"),
+    ]) {
+      expect(s).toContain("on feedsWithUrl(acct, wantedUrl)");
+      expect(s).toContain("(get properties of allFeeds of acct)");
+      expect(s).not.toContain("allFeeds of acct\n");
+    }
+  });
+
   it("scans every feed when it is omitted", () => {
-    expect(scripts.readArticle("x")).not.toContain("if url of nthFeed");
-    expect(scripts.markArticles(["x"], "read")).not.toContain("if url of nthFeed");
+    expect(scripts.readArticle("x")).not.toContain("feedsWithUrl");
+    expect(scripts.markArticles(["x"], "read")).not.toContain("feedsWithUrl");
   });
 });
 
@@ -420,8 +389,8 @@ describe("generated AppleScript", () => {
     for (const s of all) {
       const stack: string[] = [];
       for (const line of s.split("\n").map((l) => l.trim())) {
-        const open = line.match(/^(tell|repeat|try$|with timeout|if .* then$|on joinRow)/)?.[1];
-        const close = line.match(/^end (tell|repeat|try|timeout|if|joinRow)$/)?.[1];
+        const open = line.match(/^(tell|repeat|try$|with timeout|if .* then$|considering|on joinRow|on feedsWithUrl)/)?.[1];
+        const close = line.match(/^end (tell|repeat|try|timeout|if|considering|joinRow|feedsWithUrl)$/)?.[1];
         if (open) stack.push(open.split(" ")[0] === "if" ? "if" : open.split(" ").pop()!);
         if (close) expect(stack.pop()).toBe(close);
       }
@@ -553,10 +522,10 @@ describe("scripts.searchArticles", () => {
 
     it("uses a `whose` clause to push the substring filter into NetNewsWire", () => {
       // Without this, every article in the library is materialised across the
-      // IPC boundary just to compare two strings in AppleScript. The whose
-      // clause lets NNW filter natively, so we only iterate matches.
+      // IPC boundary just to compare two strings in AppleScript. Only the
+      // count is safe to use: which articles `whose` returns is not reliable.
       const s = scripts.searchArticles("foo");
-      expect(s).toMatch(/every article of nthFeed whose \(/);
+      expect(s).toMatch(/if \(count of \(every article of nthFeed whose \(.*\)\)\) > 0 then/);
     });
 
     it("does not fetch `contents of a` for every article", () => {

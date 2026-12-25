@@ -5,7 +5,7 @@
  *
  * Prerequisites:
  *   - macOS with NetNewsWire running
- *   - npm run build (or run this with npx tsx directly)
+ *   - npm run build (this starts dist/index.js)
  *
  * Usage:
  *   npx tsx scripts/e2e-test.ts
@@ -177,12 +177,17 @@ async function run() {
     const unread = await callTool("get_articles", { limit: 50, unreadOnly: true });
     assert(!unread.isError, "get_articles (unread) succeeds", unread.text);
 
-    // Both read paths: a range (unfiltered) and a `whose` clause (unread).
+    // NNW reorders same-date articles between Apple Events; a read built from
+    // several events shows up as repeated articles here.
+    const many = await callTool("get_articles", { limit: 200, unreadOnly: true });
+    assert(!many.isError, "get_articles (200 unread) succeeds", many.text);
+    const keys = (parseJson(many.text) ?? []).map((a: { id: string; feedUrl: string }) => `${a.feedUrl} ${a.id}`);
+    assert(new Set(keys).size === keys.length, "No article is returned twice");
+
     const articles = [...(parseJson(recent.text) ?? []), ...(parseJson(unread.text) ?? []).slice(0, 3)];
     if (articles.length) {
       assert(articles.every((a: { id: string; feedUrl: string }) => a.id && a.feedUrl), "Every article has an id and feedUrl");
 
-      // Bulk reads pair separate lists by position; confirm against a direct read.
       console.log("\nTest 5: read_article agrees with get_articles");
       for (const { id, title, feedUrl } of articles) {
         const read = await callTool("read_article", { articleId: id, feedUrl });

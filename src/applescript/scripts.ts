@@ -16,6 +16,8 @@ export const scripts = {
    * List all accounts with their feeds and folders.
    * Uses `every feed of acct` for top-level feeds (not in any folder).
    * Reads feed properties in bulk: 3 Apple Events per account/folder, not per feed.
+   * Pairing the lists by position is safe here: unlike articles, feeds keep
+   * their order between Apple Events.
    */
   listFeeds: (accountName?: string) => {
     const accountFilter = accountName
@@ -46,7 +48,7 @@ ${JOIN_ROW}`;
 
   /**
    * Get articles filtered by various criteria.
-   * See `articleRows` for why properties are read in bulk.
+   * See `articleRows` for why each feed is read whole and filtered here.
    */
   getArticles: (opts: {
     feedUrl?: string;
@@ -61,32 +63,22 @@ ${JOIN_ROW}`;
       ...(opts.unreadOnly ? ["read is false"] : []),
       ...(opts.starredOnly ? ["starred is true"] : []),
     ];
-
-    // Unfiltered reads ask for a range, so a small limit on a huge feed stays cheap.
-    const articleBlock = filters.length
-      ? articleRows(
-          `(every article of nthFeed whose (${filters.join(" and ")}))`,
-          "articleCount",
-          "maxArticles",
-          true
-        )
-      : `
-        set takeCount to count (every article of nthFeed)
-        if takeCount > maxArticles - articleCount then set takeCount to maxArticles - articleCount
-        if takeCount > 0 then
-${articleRows("(articles 1 thru takeCount of nthFeed)", "articleCount", "maxArticles", true)}
-        end if`;
+    const articleBlock = articleRows(
+      filters,
+      " and ",
+      "articleCount",
+      "maxArticles",
+      true
+    );
 
     // Build the feed iteration depending on filters
     let feedIteration: string;
     if (opts.feedUrl) {
       feedIteration = `
   repeat with acct in every account
-    repeat with nthFeed in allFeeds of acct
+    repeat with nthFeed in ${feedsWithUrl(opts.feedUrl)}
       if articleCount ≥ maxArticles then exit repeat
-      if url of nthFeed is "${escapeForAppleScript(opts.feedUrl)}" then
 ${articleBlock}
-      end if
     end repeat
   end repeat`;
     } else if (opts.folderName) {
@@ -123,18 +115,17 @@ ${feedIteration}
   end timeout
   return output
 end tell
-${JOIN_ROW}`;
+${JOIN_ROW}
+${opts.feedUrl ? FEEDS_WITH_URL : ""}`;
   },
 
   /**
    * Read the full content of a specific article by ID.
    *
-   * Performance notes (pre-emptive fix, same shape as markArticles #2/#4):
-   * - Uses a `whose` clause so NetNewsWire performs the ID filter natively,
-   *   instead of issuing one Apple Event per article across the IPC boundary.
-   *   The pre-fix shape walked `every article of nthFeed` and compared IDs
-   *   one-by-one, which on a large library with a cold cache could blow
-   *   past Node's 60s subprocess timeout and Apple's -1712 default.
+   * Performance notes:
+   * - Looks the article up with `article id`, one Apple Event per feed, and
+   *   reads its properties as a single record. A feed without the article
+   *   raises -1728, which the per-feed `try` skips.
    * - Returns from inside the feed loop the moment a match comes back,
    *   so we don't keep scanning remaining feeds after we've found it.
    * - Wraps in `with timeout of 300 seconds` so individual Apple Events
@@ -152,47 +143,43 @@ ${JOIN_ROW}`;
 tell application "NetNewsWire"
   with timeout of 300 seconds
     repeat with acct in every account
-      repeat with nthFeed in allFeeds of acct
-        ${skipOtherFeeds(feedUrl)}
+      repeat with nthFeed in ${feedUrl ? feedsWithUrl(feedUrl) : "allFeeds of acct"}
         try
-          set matched to (every article of nthFeed whose (id is "${escapeForAppleScript(articleId)}"))
-          if (count of matched) > 0 then
-            set a to item 1 of matched
-            set aTitle to ""
-            try
-              set aTitle to title of a
-            end try
-            set aUrl to ""
-            try
-              set aUrl to url of a
-            end try
-            set aHtml to ""
-            try
-              set aHtml to html of a
-            end try
-            set aText to ""
-            try
-              set aText to contents of a
-            end try
-            set aSummary to ""
-            try
-              set aSummary to summary of a
-            end try
-            set aDate to ""
-            try
-              set aDate to published date of a as string
-            end try
-            set aRead to read of a
-            set aStarred to starred of a
-            set aFeed to name of feed of a
-            set aAuthors to ""
-            try
-              repeat with auth in every author of a
-                set aAuthors to aAuthors & name of auth & ", "
-              end repeat
-            end try
-            return "TITLE:" & aTitle & linefeed & "URL:" & aUrl & linefeed & "FEED:" & aFeed & linefeed & "DATE:" & aDate & linefeed & "READ:" & aRead & linefeed & "STARRED:" & aStarred & linefeed & "AUTHORS:" & aAuthors & linefeed & "SUMMARY:" & aSummary & linefeed & "HTML:" & aHtml & linefeed & "TEXT:" & aText
-          end if
+          set a to properties of (article id "${escapeForAppleScript(articleId)}" of nthFeed)
+          set aTitle to ""
+          try
+            set aTitle to title of a
+          end try
+          set aUrl to ""
+          try
+            set aUrl to url of a
+          end try
+          set aHtml to ""
+          try
+            set aHtml to html of a
+          end try
+          set aText to ""
+          try
+            set aText to contents of a
+          end try
+          set aSummary to ""
+          try
+            set aSummary to summary of a
+          end try
+          set aDate to ""
+          try
+            set aDate to published date of a as string
+          end try
+          set aRead to read of a
+          set aStarred to starred of a
+          set aFeed to name of nthFeed
+          set aAuthors to ""
+          try
+            repeat with auth in every author of (article id "${escapeForAppleScript(articleId)}" of nthFeed)
+              set aAuthors to aAuthors & name of auth & ", "
+            end repeat
+          end try
+          return "TITLE:" & aTitle & linefeed & "URL:" & aUrl & linefeed & "FEED:" & aFeed & linefeed & "DATE:" & aDate & linefeed & "READ:" & aRead & linefeed & "STARRED:" & aStarred & linefeed & "AUTHORS:" & aAuthors & linefeed & "SUMMARY:" & aSummary & linefeed & "HTML:" & aHtml & linefeed & "TEXT:" & aText
         on error errMsg number errNum
           -- Re-raise systemic errors so the caller sees them instead of
           -- a misleading "Article not found". Per-feed transient errors
@@ -207,27 +194,25 @@ tell application "NetNewsWire"
             error errMsg number errNum
           end if
         end try
-        end if
       end repeat
     end repeat
   end timeout
   return "ERROR:Article not found"
-end tell`,
+end tell
+${feedUrl ? FEEDS_WITH_URL : ""}`,
 
   /**
    * Mark articles as read/unread or starred/unstarred.
    *
    * Performance notes (fixes #2, #4):
-   * - Uses a `whose` clause so NetNewsWire performs the ID filter natively,
-   *   instead of issuing one Apple Event per article across the IPC boundary.
+   * - Reads each feed's IDs in one Apple Event, then writes by `article id`.
    * - Early-exits as soon as every requested ID has been matched, so we
    *   don't keep scanning feeds we no longer need to look at.
    * - Wraps in `with timeout` so individual Apple Events don't fail with
    *   a -1712 default-timeout error on large libraries.
    *
-   * The `whose ... or ...` chain is preferred over `whose id is in {...}`
-   * because NetNewsWire's scripting layer does not implement the `is in`
-   * membership operator for `id` and silently returns no matches.
+   * Never select the articles to write with `whose`: with several matches it
+   * can return articles that were not asked for (see `articleRows`).
    *
    * Error handling: the per-feed try block exists so a transient glitch on
    * one feed (e.g. unexpected NNW internal state) doesn't abort an entire
@@ -245,26 +230,34 @@ end tell`,
   ) => {
     const property = action === "read" || action === "unread" ? "read" : "starred";
     const value = action === "read" || action === "starred" ? "true" : "false";
-    // Build a single predicate evaluated by NetNewsWire (one IPC per feed).
-    const whereClause = articleIds
-      .map((id) => `id is "${escapeForAppleScript(id)}"`)
-      .join(" or ");
+    const wantedIds = articleIds
+      .map((id) => `"${escapeForAppleScript(id)}"`)
+      .join(", ");
     return `
 tell application "NetNewsWire"
   set totalIds to ${articleIds.length}
   set matchCount to 0
+  set wantedIds to {${wantedIds}}
+  set foundIds to {}
   with timeout of 300 seconds
     repeat with acct in every account
       if matchCount ≥ totalIds then exit repeat
-      repeat with nthFeed in allFeeds of acct
+      repeat with nthFeed in ${feedUrl ? feedsWithUrl(feedUrl) : "allFeeds of acct"}
         if matchCount ≥ totalIds then exit repeat
-        ${skipOtherFeeds(feedUrl)}
         try
-          set matched to (every article of nthFeed whose (${whereClause}))
-          repeat with a in matched
-            set ${property} of a to ${value}
-            set matchCount to matchCount + 1
-          end repeat
+          set feedIds to id of every article of nthFeed
+          considering case
+            repeat with wantedId in wantedIds
+              set wantedId to wantedId as text
+              if feedIds contains {wantedId} then
+                set ${property} of (article id wantedId of nthFeed) to ${value}
+                if foundIds does not contain {wantedId} then
+                  set end of foundIds to wantedId
+                  set matchCount to matchCount + 1
+                end if
+              end if
+            end repeat
+          end considering
         on error errMsg number errNum
           -- Re-raise systemic errors so the caller sees them instead of
           -- a misleading MARKED:0. Per-feed transient errors are still
@@ -279,12 +272,12 @@ tell application "NetNewsWire"
             error errMsg number errNum
           end if
         end try
-        end if
       end repeat
     end repeat
   end timeout
   return "MARKED:" & matchCount
-end tell`;
+end tell
+${feedUrl ? FEEDS_WITH_URL : ""}`;
   },
 
   /**
@@ -317,8 +310,8 @@ end tell`;
    *
    * Performance notes (fixes #6):
    * - Uses a `whose` clause so NetNewsWire performs the substring match natively,
-   *   instead of materialising every article across the Apple Event IPC boundary
-   *   just to compare two strings in AppleScript. Pre-fix shape was an unfiltered
+   *   and only feeds with a match are read. Only the *count* is used: the
+   *   articles `whose` returns can be wrong (see `articleRows`). Pre-fix shape was an unfiltered
    *   `repeat with a in every article of nthFeed` that fetched `contents of a`
    *   for every article in the library — which exceeded the bridge's 60 s
    *   subprocess cap for any non-trivial library and surfaced as the misleading
@@ -362,10 +355,8 @@ end tell`;
    * NetNewsWire's own GUI search uses an FTS4 virtual table over
    * `contentHTML || contentText || summary` (priority order, first non-empty
    * wins; see Modules/ArticlesDatabase/Sources/ArticlesDatabase/SearchTable.swift).
-   * We mirror that union here via the whose-clause OR — though we don't
-   * apply NNW's priority order because the whose-clause already short-circuits
-   * once any predicate matches, which is equivalent for "did this article
-   * match" semantics.
+   * We mirror that union with an OR, without NNW's priority order: any match
+   * is enough for "did this article match".
    *
    * Empirical evidence (jellllly420's library, 2026-05-19):
    *   matklad         : contents=0, summary=0, html=8280
@@ -377,8 +368,8 @@ end tell`;
    * Why keep `contents` and `summary` in the OR even though they were empty
    * for the sampled RSS feeds: Atom-format feeds populate them independently,
    * and dropping them would be a behavioural regression for any Atom feed
-   * in a NNW library. All four predicates are evaluated natively by NNW
-   * (single Apple Event per feed regardless of predicate count).
+   * in a NNW library. A feed without a match costs one Apple Event,
+   * regardless of predicate count.
    */
   searchArticles: (query: string, limit?: number) => {
     const maxResults = limit ?? 20;
@@ -395,7 +386,8 @@ tell application "NetNewsWire"
         if matchCount ≥ maxResults then exit repeat
         try
 ${articleRows(
-  "(every article of nthFeed whose (title contains searchTerm or html contains searchTerm or contents contains searchTerm or summary contains searchTerm))",
+  ["title", "html", "contents", "summary"].map((p) => `${p} contains searchTerm`),
+  " or ",
   "matchCount",
   "maxResults",
   false
@@ -409,8 +401,7 @@ ${articleRows(
           --   -609  connection invalid
           --   -1712 Apple Event timed out (despite the outer 300s wrapper)
           --   -1743 not authorized (automation permission denied)
-          --   ${FEED_CHANGED}  feed changed mid-read (raised by articleRows)
-          if errNum is -128 or errNum is -600 or errNum is -609 or errNum is -1712 or errNum is -1743 or errNum is ${FEED_CHANGED} then
+          if errNum is -128 or errNum is -600 or errNum is -609 or errNum is -1712 or errNum is -1743 then
             error errMsg number errNum
           end if
         end try
@@ -466,62 +457,63 @@ function escapeForAppleScript(str: string): string {
   return str.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
-/** Opens an `if` (closed by the caller) that is true only for the wanted feed. */
-function skipOtherFeeds(feedUrl?: string): string {
-  return feedUrl
-    ? `if url of nthFeed is "${escapeForAppleScript(feedUrl)}" then`
-    : "if true then";
+/** AppleScript list of the account's feeds with this URL (needs FEEDS_WITH_URL). */
+function feedsWithUrl(feedUrl: string): string {
+  return `my feedsWithUrl(acct, "${escapeForAppleScript(feedUrl)}")`;
 }
 
-/** Error number raised when a feed changes between two bulk reads. */
-const FEED_CHANGED = 1001;
+/**
+ * AppleScript handler finding feeds by URL. One Apple Event for the whole
+ * account: asking each feed for its URL costs about 9 ms per feed.
+ */
+const FEEDS_WITH_URL = `
+on feedsWithUrl(acct, wantedUrl)
+  set matches to {}
+  tell application "NetNewsWire"
+    repeat with r in (get properties of allFeeds of acct)
+      if url of r is wantedUrl then set end of matches to feed id (id of r) of acct
+    end repeat
+  end tell
+  return matches
+end feedsWithUrl`;
 
 /**
- * Emit one ARTICLE record per article in `selection`, reading properties in bulk.
+ * Emit one ARTICLE record per article of `nthFeed` that passes `tests`
+ * ("property comparison", joined by `joiner`; none means every article).
  *
- * NetNewsWire resolves each `title of a` by re-querying the whole feed from its
- * database (Feed+Scriptability.swift, valueInArticles(withUniqueID:)), so
- * per-article reads cost 8 full feed queries per article. `title of (every
- * article ...)` costs one query for the whole selection.
- *
- * The lists come from separate Apple Events, so the IDs are read again at the
- * end: if the feed changed in between, titles could be paired with the wrong
- * IDs, and we fail instead of returning them.
- *
- * `selection` must be an unevaluated specifier: `get` would turn it into a list.
+ * NetNewsWire re-reads the feed for every Apple Event and returns articles with
+ * equal dates in a different order each time (Feed+Scriptability.swift sorts a
+ * Set by date only). So `title of every article` cannot be paired with a
+ * separate `id of every article`, and `every article whose ...` repeats some
+ * articles and drops others. `properties of every article` is one event with
+ * one self-consistent record per article. The count of a `whose` is reliable,
+ * so it is used only to skip feeds without a match.
  */
 function articleRows(
-  selection: string,
+  tests: string[],
+  joiner: " and " | " or ",
   counter: string,
   max: string,
   withSummary: boolean
 ): string {
+  const anyMatch = tests.length
+    ? `(count of (every article of nthFeed whose (${tests.join(joiner)}))) > 0`
+    : "true";
+  // "read is false" on the article becomes "read of r is false" on the record.
+  const recordMatches =
+    tests.map((t) => t.replace(" ", " of r ")).join(joiner) || "true";
   return `
-          set aIds to id of ${selection}
-          set idCount to count of aIds
-          if idCount > 0 then
-            set aTitles to title of ${selection}
-            set aUrls to url of ${selection}
-            set aReads to read of ${selection}
-            set aStars to starred of ${selection}
-            set aDates to published date of ${selection}${
-              withSummary
-                ? `
-            set aSummaries to summary of ${selection}`
-                : ""
-            }
-            set idsAfter to id of ${selection}
-            if (count of aUrls) is not idCount or (count of aDates) is not idCount or idsAfter is not aIds then
-              error "A feed changed while it was being read. Try again. (ids " & idCount & ", urls " & (count of aUrls) & ", dates " & (count of aDates) & ")" number ${FEED_CHANGED}
-            end if
-            set aFeed to name of nthFeed
-            set aFeedUrl to url of nthFeed
-            repeat with i from 1 to idCount
+          if ${anyMatch} then
+            set aFeedUrl to ""
+            repeat with r in (get properties of every article of nthFeed)
               if ${counter} ≥ ${max} then exit repeat
-              set output to output & "ARTICLE:" & my joinRow({item i of aIds, item i of aTitles, item i of aUrls, item i of aReads, item i of aStars, item i of aDates, aFeed, aFeedUrl${
-                withSummary ? ", item i of aSummaries" : ""
-              }})
-              set ${counter} to ${counter} + 1
+              if ${recordMatches} then
+                if aFeedUrl is "" then set {aFeed, aFeedUrl} to {name of nthFeed, url of nthFeed}
+                set output to output & "ARTICLE:" & my joinRow({id of r, title of r, url of r, read of r, starred of r, published date of r, aFeed, aFeedUrl${
+                  withSummary ? ", summary of r" : ""
+                }})
+                set ${counter} to ${counter} + 1
+              end if
             end repeat
           end if`;
 }

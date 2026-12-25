@@ -25,6 +25,7 @@ function registerTools(server: McpServer): void {
         .optional()
         .describe("Filter by account name (e.g. 'On My Mac', 'Feedbin')"),
     },
+    { title: "List feeds", readOnlyHint: true },
     async ({ account }) => {
       const raw = await runAppleScript(
         scripts.listFeeds(account),
@@ -58,11 +59,13 @@ function registerTools(server: McpServer): void {
         .describe("Only return starred articles"),
       limit: z
         .number()
+        .int()
         .min(1)
         .max(200)
         .default(50)
         .describe("Maximum number of articles to return (default 50)"),
     },
+    { title: "Get articles", readOnlyHint: true },
     async ({ feedUrl, folderName, unreadOnly, starredOnly, limit }) => {
       const raw = await runAppleScript(
         scripts.getArticles({ feedUrl, folderName, unreadOnly, starredOnly, limit }),
@@ -95,6 +98,7 @@ function registerTools(server: McpServer): void {
           "The article's feedUrl, as returned by get_articles or search_articles. Much faster on large libraries, and article IDs are only unique within a feed"
         ),
     },
+    { title: "Read article", readOnlyHint: true },
     async ({ articleId, feedUrl }) => {
       // Cold-cache or missing-ID lookups walk every feed in every
       // account, which can exceed the bridge's default 60s subprocess
@@ -142,6 +146,7 @@ function registerTools(server: McpServer): void {
           "Only touch this feed (the feedUrl returned by get_articles or search_articles). Use when all IDs are from one feed: much faster, and article IDs are only unique within a feed"
         ),
     },
+    { title: "Mark articles", readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     async ({ articleIds, action, feedUrl }) => {
       // Write operations on large libraries can take longer than the default
       // 60s subprocess timeout. The AppleScript itself caps individual Apple
@@ -150,12 +155,13 @@ function registerTools(server: McpServer): void {
         scripts.markArticles(articleIds, action, feedUrl),
         { timeoutMs: 300_000 }
       );
-      const count = raw.match(/MARKED:(\d+)/)?.[1] ?? "0";
+      const count = Number(raw.match(/MARKED:(\d+)/)?.[1] ?? 0);
+      const missing = new Set(articleIds).size - count;
       return {
         content: [
           {
             type: "text",
-            text: `Marked ${count} article(s) as ${action}.`,
+            text: `Marked ${count} article(s) as ${action}.${missing > 0 ? ` ${missing} ID(s) not found.` : ""}`,
           },
         ],
       };
@@ -173,8 +179,15 @@ function registerTools(server: McpServer): void {
         .optional()
         .describe("Folder to add the feed to (optional)"),
     },
+    { title: "Subscribe to feed", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     async ({ feedUrl, folderName }) => {
-      await runAppleScript(scripts.subscribe(feedUrl, folderName));
+      const raw = await runAppleScript(scripts.subscribe(feedUrl, folderName));
+      if (raw.startsWith("ERROR:")) {
+        return {
+          content: [{ type: "text", text: raw.substring(6) }],
+          isError: true,
+        };
+      }
       return {
         content: [
           {
@@ -194,11 +207,13 @@ function registerTools(server: McpServer): void {
       query: z.string().describe("Search keyword or phrase"),
       limit: z
         .number()
+        .int()
         .min(1)
         .max(100)
         .default(20)
         .describe("Maximum results to return (default 20)"),
     },
+    { title: "Search articles", readOnlyHint: true },
     async ({ query, limit }) => {
       // Search across large libraries can take longer than the default 60s
       // subprocess timeout, even with the whose-clause filter pushdown. The
