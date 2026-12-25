@@ -54,9 +54,9 @@ Then add to your Claude Desktop config (`~/Library/Application Support/Claude/cl
 | Tool | Description |
 |------|-------------|
 | `list_feeds` | List all subscribed feeds and folders, optionally filtered by account |
-| `get_articles` | Fetch articles with filters: unread, starred, by feed/folder, with limit |
-| `read_article` | Get full article content (HTML, text, metadata) by article ID |
-| `mark_articles` | Mark articles as read/unread/starred/unstarred (batch support) |
+| `get_articles` | Fetch articles with filters: unread, starred (combinable), by feed/folder, with limit |
+| `read_article` | Get full article content (HTML, text, metadata) by article ID; pass `feedUrl` to skip scanning other feeds |
+| `mark_articles` | Mark articles as read/unread/starred/unstarred (batch support); pass `feedUrl` when all IDs are from one feed |
 | `subscribe` | Subscribe to a new RSS/Atom feed by URL |
 | `search_articles` | Search articles by keyword across all feeds |
 
@@ -80,6 +80,8 @@ Then add to your Claude Desktop config (`~/Library/Application Support/Claude/cl
 npm run dev    # Watch mode — recompiles on changes
 npm run build  # Production build
 npm start      # Run the server
+npm test       # Unit tests (any OS)
+npx tsx scripts/e2e-test.ts  # Read-only live test with timings (macOS, NetNewsWire running)
 ```
 
 ## License

@@ -1,13 +1,16 @@
 import { describe, it, expect } from "vitest";
 import { parseListFeeds, parseArticles, parseFullArticle } from "./parsers.js";
 
+/** Write fixtures with "|" for readability; the wire format uses US/RS. */
+const record = (line: string) => line.replaceAll("|", "\x1f") + "\x1e";
+
 describe("parseListFeeds", () => {
   it("parses accounts with top-level feeds", () => {
     const raw = [
       "ACCOUNT:iCloud|true",
       "FEED:My Blog|https://example.com/feed.xml|https://example.com",
       "FEED:Other Feed|https://other.com/rss|",
-    ].join("\n");
+    ].map(record).join("");
 
     const result = parseListFeeds(raw);
     expect(result).toEqual([
@@ -30,7 +33,7 @@ describe("parseListFeeds", () => {
       "FEED:Hacker News|https://hn.com/rss|https://hn.com",
       "FOLDER:News",
       "FEED:BBC|https://bbc.com/rss|https://bbc.com",
-    ].join("\n");
+    ].map(record).join("");
 
     const result = parseListFeeds(raw);
     expect(result[0]!.feeds).toEqual([]);
@@ -47,7 +50,7 @@ describe("parseListFeeds", () => {
       "FEED:Feed A|https://a.com/rss|",
       "ACCOUNT:Feedbin|false",
       "FEED:Feed B|https://b.com/rss|",
-    ].join("\n");
+    ].map(record).join("");
 
     const result = parseListFeeds(raw);
     expect(result).toHaveLength(2);
@@ -65,9 +68,9 @@ describe("parseListFeeds", () => {
 describe("parseArticles", () => {
   it("parses article list", () => {
     const raw = [
-      "ARTICLE:id-1|My Article|https://example.com/post|false|true|March 1, 2026|My Blog|A summary",
-      "ARTICLE:id-2|Another|https://example.com/other|true|false|March 2, 2026|Other Feed|",
-    ].join("\n");
+      "ARTICLE:id-1|My Article|https://example.com/post|false|true|March 1, 2026|My Blog|https://example.com/feed.xml|A summary",
+      "ARTICLE:id-2|Another|https://example.com/other|true|false|March 2, 2026|Other Feed|https://other.com/rss|",
+    ].map(record).join("");
 
     const result = parseArticles(raw);
     expect(result).toEqual([
@@ -79,6 +82,7 @@ describe("parseArticles", () => {
         starred: true,
         datePublished: "March 1, 2026",
         feed: "My Blog",
+        feedUrl: "https://example.com/feed.xml",
         summary: "A summary",
       },
       {
@@ -89,16 +93,29 @@ describe("parseArticles", () => {
         starred: false,
         datePublished: "March 2, 2026",
         feed: "Other Feed",
+        feedUrl: "https://other.com/rss",
         summary: undefined,
       },
     ]);
   });
 
   it("skips non-article lines", () => {
-    const raw = "some junk\nARTICLE:id|title|url|false|false|date|feed|\nmore junk";
+    const raw = record("some junk") + record("ARTICLE:id|title|url|false|false|date|feed|feedUrl|") + "\n";
     const result = parseArticles(raw);
     expect(result).toHaveLength(1);
     expect(result[0]!.id).toBe("id");
+  });
+
+  it("keeps pipes and newlines inside fields", () => {
+    const fields = ["id", "A | B", "url", "false", "true", "date", "Feed | X", "feedUrl", "one\ntwo"];
+    const [article] = parseArticles("ARTICLE:" + fields.join("\x1f") + "\x1e");
+    expect(article).toMatchObject({
+      title: "A | B",
+      starred: true,
+      feed: "Feed | X",
+      feedUrl: "feedUrl",
+      summary: "one\ntwo",
+    });
   });
 
   it("handles empty input", () => {

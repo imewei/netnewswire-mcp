@@ -48,6 +48,15 @@ describe("server.ts ↔ scripts.ts timeout alignment", () => {
     expect(block).toContain("timeoutMs: 300_000");
   });
 
+  it.each([
+    ["list_feeds", "scripts.listFeeds("],
+    ["get_articles", "scripts.getArticles("],
+  ])("%s calls runAppleScript with timeoutMs: 300_000", (tool, call) => {
+    const block = callsiteFor(tool);
+    expect(block).toContain(call);
+    expect(block).toContain("timeoutMs: 300_000");
+  });
+
   it("mark_articles calls runAppleScript with timeoutMs: 300_000", () => {
     // Positive control: this one's been correctly aligned since the
     // markArticles fix (834f662). If this assertion ever fails, the

@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { runAppleScript, isNetNewsWireRunning } from "./applescript/bridge.js";
+import { runAppleScript } from "./applescript/bridge.js";
 import { scripts } from "./applescript/scripts.js";
 import { parseListFeeds, parseArticles, parseFullArticle } from "./parsers.js";
 
@@ -26,17 +26,19 @@ function registerTools(server: McpServer): void {
         .describe("Filter by account name (e.g. 'On My Mac', 'Feedbin')"),
     },
     async ({ account }) => {
-      await ensureRunning();
-      const raw = await runAppleScript(scripts.listFeeds(account));
+      const raw = await runAppleScript(
+        scripts.listFeeds(account),
+        { timeoutMs: 300_000 }
+      );
       const result = parseListFeeds(raw);
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(result) }] };
     }
   );
 
   // ── get_articles ────────────────────────────────────────────────
   server.tool(
     "get_articles",
-    "Fetch articles from NetNewsWire. Returns article metadata (title, URL, date, read/starred status). Use read_article to get full content.",
+    "Fetch articles from NetNewsWire. Returns article metadata (ID, title, URL, date, read/starred status, feed name and feedUrl). Use read_article to get full content.",
     {
       feedUrl: z
         .string()
@@ -62,9 +64,9 @@ function registerTools(server: McpServer): void {
         .describe("Maximum number of articles to return (default 50)"),
     },
     async ({ feedUrl, folderName, unreadOnly, starredOnly, limit }) => {
-      await ensureRunning();
       const raw = await runAppleScript(
-        scripts.getArticles({ feedUrl, folderName, unreadOnly, starredOnly, limit })
+        scripts.getArticles({ feedUrl, folderName, unreadOnly, starredOnly, limit }),
+        { timeoutMs: 300_000 }
       );
       const articles = parseArticles(raw);
       return {
@@ -72,7 +74,7 @@ function registerTools(server: McpServer): void {
           {
             type: "text",
             text: articles.length
-              ? JSON.stringify(articles, null, 2)
+              ? JSON.stringify(articles)
               : "No articles found matching the criteria.",
           },
         ],
@@ -86,9 +88,14 @@ function registerTools(server: McpServer): void {
     "Get the full content of a specific article by its ID. Returns title, HTML content, plain text, summary, and metadata.",
     {
       articleId: z.string().describe("The article ID to read"),
+      feedUrl: z
+        .string()
+        .optional()
+        .describe(
+          "The article's feedUrl, as returned by get_articles or search_articles. Much faster on large libraries, and article IDs are only unique within a feed"
+        ),
     },
-    async ({ articleId }) => {
-      await ensureRunning();
+    async ({ articleId, feedUrl }) => {
       // Cold-cache or missing-ID lookups walk every feed in every
       // account, which can exceed the bridge's default 60s subprocess
       // timeout on large libraries. The AppleScript itself caps
@@ -96,7 +103,7 @@ function registerTools(server: McpServer): void {
       // subprocess budget must match — otherwise Node kills osascript
       // before the AppleScript-side -1712 re-raise can take effect.
       const raw = await runAppleScript(
-        scripts.readArticle(articleId),
+        scripts.readArticle(articleId, feedUrl),
         { timeoutMs: 300_000 }
       );
       if (raw.startsWith("ERROR:")) {
@@ -106,7 +113,7 @@ function registerTools(server: McpServer): void {
         };
       }
       const article = parseFullArticle(raw);
-      return { content: [{ type: "text", text: JSON.stringify(article, null, 2) }] };
+      return { content: [{ type: "text", text: JSON.stringify(article) }] };
     }
   );
 
@@ -128,14 +135,19 @@ function registerTools(server: McpServer): void {
       action: z
         .enum(["read", "unread", "starred", "unstarred"])
         .describe("Action to perform"),
+      feedUrl: z
+        .string()
+        .optional()
+        .describe(
+          "Only touch this feed (the feedUrl returned by get_articles or search_articles). Use when all IDs are from one feed: much faster, and article IDs are only unique within a feed"
+        ),
     },
-    async ({ articleIds, action }) => {
-      await ensureRunning();
+    async ({ articleIds, action, feedUrl }) => {
       // Write operations on large libraries can take longer than the default
       // 60s subprocess timeout. The AppleScript itself caps individual Apple
       // Events at 300s via `with timeout`, so match that here.
       const raw = await runAppleScript(
-        scripts.markArticles(articleIds, action),
+        scripts.markArticles(articleIds, action, feedUrl),
         { timeoutMs: 300_000 }
       );
       const count = raw.match(/MARKED:(\d+)/)?.[1] ?? "0";
@@ -162,7 +174,6 @@ function registerTools(server: McpServer): void {
         .describe("Folder to add the feed to (optional)"),
     },
     async ({ feedUrl, folderName }) => {
-      await ensureRunning();
       await runAppleScript(scripts.subscribe(feedUrl, folderName));
       return {
         content: [
@@ -189,7 +200,6 @@ function registerTools(server: McpServer): void {
         .describe("Maximum results to return (default 20)"),
     },
     async ({ query, limit }) => {
-      await ensureRunning();
       // Search across large libraries can take longer than the default 60s
       // subprocess timeout, even with the whose-clause filter pushdown. The
       // AppleScript itself wraps the iteration in `with timeout of 300 seconds`
@@ -207,7 +217,7 @@ function registerTools(server: McpServer): void {
           {
             type: "text",
             text: articles.length
-              ? JSON.stringify(articles, null, 2)
+              ? JSON.stringify(articles)
               : `No articles found matching "${query}".`,
           },
         ],
@@ -215,15 +225,3 @@ function registerTools(server: McpServer): void {
     }
   );
 }
-
-// ── Helpers ─────────────────────────────────────────────────────────
-
-async function ensureRunning(): Promise<void> {
-  const running = await isNetNewsWireRunning();
-  if (!running) {
-    throw new Error(
-      "NetNewsWire is not running. Please launch NetNewsWire and try again."
-    );
-  }
-}
-

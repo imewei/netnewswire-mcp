@@ -8,6 +8,13 @@ interface RunOptions {
   timeoutMs?: number;
 }
 
+const NOT_RUNNING =
+  "NetNewsWire is not running. Please launch NetNewsWire and try again.";
+
+// `tell application` would launch a quit app; `is not running` does not.
+// Checking inside the same script saves a second osascript spawn per call.
+const RUNNING_GUARD = `if application "NetNewsWire" is not running then error "${NOT_RUNNING}" number -600`;
+
 /**
  * Execute an AppleScript string via osascript and return stdout.
  * Throws if NetNewsWire is not running or the script fails.
@@ -16,39 +23,33 @@ export async function runAppleScript(
   script: string,
   options: RunOptions = {}
 ): Promise<string> {
+  // Long default to accommodate large NetNewsWire libraries. Scripts that are
+  // inherently slow should also wrap their work in `with timeout` at the
+  // AppleScript layer, which caps individual Apple Events.
+  const timeout = options.timeoutMs ?? 60_000;
   try {
-    const { stdout } = await execFileAsync("osascript", ["-e", script], {
-      maxBuffer: 10 * 1024 * 1024, // 10MB — articles can be large
-      // Long default to accommodate large NetNewsWire libraries. Individual
-      // scripts that are inherently slow (e.g. write operations across many
-      // feeds) should also wrap their work in `with timeout` at the
-      // AppleScript layer, which caps individual Apple Events.
-      timeout: options.timeoutMs ?? 60_000,
-    });
+    const { stdout } = await execFileAsync(
+      "osascript",
+      ["-e", `${RUNNING_GUARD}\n${script}`],
+      {
+        maxBuffer: 10 * 1024 * 1024, // 10MB — articles can be large
+        timeout,
+      }
+    );
     return stdout.trim();
   } catch (error: unknown) {
-    const msg =
-      error instanceof Error ? error.message : String(error);
-    if (msg.includes("not running") || msg.includes("-600")) {
-      throw new Error(
-        "NetNewsWire is not running. Please launch NetNewsWire and try again."
-      );
+    const { killed, stderr, message } = error as Error & {
+      killed?: boolean;
+      stderr?: string;
+    };
+    // Classify on stderr only: `message` echoes the whole script, and our
+    // scripts contain "-600" in their own error handlers.
+    if (stderr?.includes("(-600)")) {
+      throw new Error(NOT_RUNNING);
     }
-    throw new Error(`AppleScript error: ${msg}`);
-  }
-}
-
-/**
- * Check if NetNewsWire is currently running.
- */
-export async function isNetNewsWireRunning(): Promise<boolean> {
-  try {
-    const { stdout } = await execFileAsync("osascript", [
-      "-e",
-      'tell application "System Events" to (name of processes) contains "NetNewsWire"',
-    ], { timeout: 5_000 });
-    return stdout.trim() === "true";
-  } catch {
-    return false;
+    if (killed) {
+      throw new Error(`AppleScript timed out after ${timeout / 1000}s.`);
+    }
+    throw new Error(`AppleScript error: ${stderr?.trim() || message}`);
   }
 }

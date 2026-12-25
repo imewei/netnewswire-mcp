@@ -1,7 +1,11 @@
 /**
  * Parsers for AppleScript output from NetNewsWire.
- * Each parser converts pipe-delimited text into structured objects.
+ * List output is records ending in RECORD_END with fields split by FIELD_SEP
+ * (see JOIN_ROW in applescript/scripts.ts).
  */
+
+const FIELD_SEP = "\x1f";
+const RECORD_END = "\x1e";
 
 export interface FeedInfo {
   name: string;
@@ -26,9 +30,9 @@ export function parseListFeeds(raw: string): AccountInfo[] {
   let currentAccount: AccountInfo | null = null;
   let currentFolder: FolderInfo | null = null;
 
-  for (const line of raw.split("\n")) {
+  for (const line of raw.split(RECORD_END)) {
     if (line.startsWith("ACCOUNT:")) {
-      const parts = line.substring(8).split("|");
+      const parts = line.substring(8).split(FIELD_SEP);
       currentAccount = {
         name: parts[0] ?? "",
         active: parts[1] === "true",
@@ -41,7 +45,7 @@ export function parseListFeeds(raw: string): AccountInfo[] {
       currentFolder = { name: line.substring(7), feeds: [] };
       currentAccount.folders.push(currentFolder);
     } else if (line.startsWith("FEED:") && currentAccount) {
-      const parts = line.substring(5).split("|");
+      const parts = line.substring(5).split(FIELD_SEP);
       const feed: FeedInfo = {
         name: parts[0] ?? "",
         url: parts[1] ?? "",
@@ -65,14 +69,15 @@ export interface ArticleSummary {
   starred: boolean;
   datePublished: string;
   feed: string;
+  feedUrl: string;
   summary?: string;
 }
 
 export function parseArticles(raw: string): ArticleSummary[] {
   const articles: ArticleSummary[] = [];
-  for (const line of raw.split("\n")) {
+  for (const line of raw.split(RECORD_END)) {
     if (!line.startsWith("ARTICLE:")) continue;
-    const parts = line.substring(8).split("|");
+    const parts = line.substring(8).split(FIELD_SEP);
     articles.push({
       id: parts[0] ?? "",
       title: parts[1] ?? "",
@@ -81,7 +86,8 @@ export function parseArticles(raw: string): ArticleSummary[] {
       starred: parts[4] === "true",
       datePublished: parts[5] ?? "",
       feed: parts[6] ?? "",
-      summary: parts[7] || undefined,
+      feedUrl: parts[7] ?? "",
+      summary: parts[8] || undefined,
     });
   }
   return articles;

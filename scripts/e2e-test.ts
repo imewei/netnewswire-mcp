@@ -74,7 +74,7 @@ function sendRequest(method: string, params?: Record<string, unknown>): Promise<
     const timer = setTimeout(() => {
       pending.delete(id);
       reject(new Error(`Timeout waiting for response to ${method}`));
-    }, 15000);
+    }, 300_000); // matches the server's own cap
 
     pending.set(id, { resolve, reject, timer });
     server.stdin!.write(request);
@@ -96,6 +96,27 @@ function assert(condition: boolean, label: string, detail?: string) {
   } else {
     console.log(`  ❌ ${label}${detail ? ` — ${detail}` : ""}`);
     failed++;
+  }
+}
+
+/** Tool failures arrive as `result.isError`, not as a JSON-RPC error. Prints elapsed time. */
+async function callTool(name: string, args: Record<string, unknown>): Promise<{ isError: boolean; text: string }> {
+  const start = Date.now();
+  const response = await sendRequest("tools/call", { name, arguments: args });
+  console.log(`  ⏱  ${name}: ${Date.now() - start} ms`);
+  const result = response.result as { isError?: boolean; content?: Array<{ text: string }> } | undefined;
+  return {
+    isError: response.error != null || result?.isError === true,
+    text: response.error?.message ?? result?.content?.[0]?.text ?? "",
+  };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function parseJson(text: string): any {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined; // plain-text reply, e.g. "No articles found"
   }
 }
 
@@ -139,54 +160,50 @@ async function run() {
 
   // ── Test 3: Call list_feeds ─────────────────────────────────────
   console.log("\nTest 3: Call list_feeds");
-  const feedsResult = await sendRequest("tools/call", {
-    name: "list_feeds",
-    arguments: {},
-  });
+  const feeds = await callTool("list_feeds", {});
 
-  if (feedsResult.error) {
-    const isNotRunning = feedsResult.error.message?.includes("not running");
-    if (isNotRunning) {
-      console.log("  ⚠️  NetNewsWire is not running — skipping live tool tests");
-      console.log("     Start NetNewsWire and re-run for full coverage.\n");
-    } else {
-      assert(false, "list_feeds call", feedsResult.error.message);
-    }
+  if (feeds.isError && feeds.text.includes("not running")) {
+    console.log("  ⚠️  NetNewsWire is not running — skipping live tool tests");
+    console.log("     Start NetNewsWire and re-run for full coverage.\n");
   } else {
-    assert(!feedsResult.error, "list_feeds succeeds");
-    const content = (feedsResult.result as Record<string, unknown>)?.content as Array<Record<string, string>>;
-    assert(Array.isArray(content) && content.length > 0, "Response has content");
-    assert(content[0]?.type === "text", "Content type is text");
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(content[0].text);
-      assert(Array.isArray(parsed), "Parsed result is an array of accounts");
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        assert(typeof parsed[0].name === "string", `First account has name: "${parsed[0].name}"`);
-      }
-    } catch {
-      // Response is plain text (e.g. no feeds configured)
-      assert(typeof content[0].text === "string", `Response is plain text: "${content[0].text.slice(0, 60)}"`);
-    }
+    assert(!feeds.isError, "list_feeds succeeds", feeds.text);
+    const accounts = parseJson(feeds.text);
+    assert(Array.isArray(accounts) && accounts.length > 0, "Returns at least one account", feeds.text.slice(0, 200));
 
     // ── Test 4: Call get_articles ──────────────────────────────────
-    console.log("\nTest 4: Call get_articles (limit 3)");
-    const articlesResult = await sendRequest("tools/call", {
-      name: "get_articles",
-      arguments: { limit: 3 },
-    });
-    assert(!articlesResult.error, "get_articles succeeds");
-    const articlesContent = (articlesResult.result as Record<string, unknown>)?.content as Array<Record<string, string>>;
-    assert(Array.isArray(articlesContent) && articlesContent.length > 0, "Response has content");
+    console.log("\nTest 4: Call get_articles");
+    const recent = await callTool("get_articles", { limit: 3 });
+    assert(!recent.isError, "get_articles (unfiltered) succeeds", recent.text);
+    const unread = await callTool("get_articles", { limit: 50, unreadOnly: true });
+    assert(!unread.isError, "get_articles (unread) succeeds", unread.text);
 
-    // ── Test 5: Call search_articles ───────────────────────────────
-    console.log("\nTest 5: Call search_articles");
-    const searchResult = await sendRequest("tools/call", {
-      name: "search_articles",
-      arguments: { query: "test", limit: 5 },
-    });
-    assert(!searchResult.error, "search_articles succeeds");
+    // Both read paths: a range (unfiltered) and a `whose` clause (unread).
+    const articles = [...(parseJson(recent.text) ?? []), ...(parseJson(unread.text) ?? []).slice(0, 3)];
+    if (articles.length) {
+      assert(articles.every((a: { id: string; feedUrl: string }) => a.id && a.feedUrl), "Every article has an id and feedUrl");
+
+      // Bulk reads pair separate lists by position; confirm against a direct read.
+      console.log("\nTest 5: read_article agrees with get_articles");
+      for (const { id, title, feedUrl } of articles) {
+        const read = await callTool("read_article", { articleId: id, feedUrl });
+        assert(!read.isError, "read_article succeeds", read.text);
+        assert(parseJson(read.text)?.title === title, `Titles match: "${title}"`);
+      }
+    }
+
+    // ── Test 6: Call search_articles ───────────────────────────────
+    console.log("\nTest 6: Call search_articles");
+    // Search skips feeds that error, so look for an article known to exist:
+    // an empty result alone can't tell "no match" from "every feed failed".
+    const known = articles.find((a: { title: string }) => a.title);
+    const search = await callTool("search_articles", { query: known?.title ?? "test", limit: 100 });
+    assert(!search.isError, "search_articles succeeds", search.text);
+    if (known) {
+      const hit = parseJson(search.text)?.find(
+        (a: { id: string; feedUrl: string }) => a.id === known.id && a.feedUrl === known.feedUrl
+      );
+      assert(hit != null, `Search finds "${known.title}"`, search.text.slice(0, 200));
+    }
   }
 
   // ── Summary ─────────────────────────────────────────────────────

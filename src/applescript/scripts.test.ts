@@ -194,12 +194,43 @@ describe("scripts.listFeeds", () => {
 describe("scripts.getArticles", () => {
   it("filters at the NetNewsWire level when unreadOnly is set", () => {
     const s = scripts.getArticles({ unreadOnly: true });
-    expect(s).toContain("get every article of nthFeed where read is false");
+    expect(s).toContain("id of (every article of nthFeed whose (read is false))");
   });
 
   it("filters at the NetNewsWire level when starredOnly is set", () => {
     const s = scripts.getArticles({ starredOnly: true });
-    expect(s).toContain("get every article of nthFeed where starred is true");
+    expect(s).toContain("id of (every article of nthFeed whose (starred is true))");
+  });
+
+  it("applies both filters when unreadOnly and starredOnly are set", () => {
+    const s = scripts.getArticles({ unreadOnly: true, starredOnly: true });
+    expect(s).toContain("whose (read is false and starred is true)");
+  });
+
+  it("reads properties in bulk, never one article at a time", () => {
+    // Each `title of a` makes NNW re-query the whole feed from its database.
+    for (const s of [
+      scripts.getArticles({}),
+      scripts.getArticles({ unreadOnly: true }),
+      scripts.searchArticles("foo"),
+    ]) {
+      expect(s).not.toMatch(/\b(id|title|url|summary|read|starred|date|feed) of a\b/);
+      // `get` would evaluate the specifier to a list and break the bulk read.
+      expect(s).not.toContain("(get every article");
+      expect(s).toContain("on joinRow(rowValues)");
+    }
+  });
+
+  it("only requests the needed range when unfiltered", () => {
+    const s = scripts.getArticles({ limit: 3 });
+    expect(s).toContain("title of (articles 1 thru takeCount of nthFeed)");
+    expect(s).not.toContain("title of (every article");
+  });
+
+  it("fails rather than pairing IDs with another article's fields", () => {
+    expect(scripts.getArticles({})).toContain("idsAfter is not aIds");
+    // Search swallows per-feed errors, so it must re-raise this one.
+    expect(scripts.searchArticles("foo")).toContain("errNum is 1001");
   });
 
   it("scopes by feed URL when feedUrl is given", () => {
@@ -356,6 +387,45 @@ describe("scripts.readArticle", () => {
     const s = scripts.readArticle("x");
     for (const prefix of ["TITLE:", "URL:", "FEED:", "DATE:", "READ:", "STARRED:", "AUTHORS:", "SUMMARY:", "HTML:", "TEXT:"]) {
       expect(s).toContain(`"${prefix}"`);
+    }
+  });
+});
+
+describe("feedUrl scoping for read and mark", () => {
+  it("skips other feeds when feedUrl is given", () => {
+    const guard = 'if url of nthFeed is "https://e.com/\\"x\\"" then';
+    expect(scripts.readArticle("x", 'https://e.com/"x"')).toContain(guard);
+    expect(scripts.markArticles(["x"], "read", 'https://e.com/"x"')).toContain(guard);
+  });
+
+  it("scans every feed when it is omitted", () => {
+    expect(scripts.readArticle("x")).not.toContain("if url of nthFeed");
+    expect(scripts.markArticles(["x"], "read")).not.toContain("if url of nthFeed");
+  });
+});
+
+describe("generated AppleScript", () => {
+  it("balances every block", () => {
+    // Can't compile AppleScript on Linux CI; this at least catches a lost `end`.
+    const all = [
+      scripts.listFeeds(),
+      scripts.getArticles({}),
+      scripts.getArticles({ feedUrl: "u", unreadOnly: true }),
+      scripts.getArticles({ folderName: "f" }),
+      scripts.readArticle("x"),
+      scripts.readArticle("x", "u"),
+      scripts.markArticles(["x"], "read", "u"),
+      scripts.searchArticles("q"),
+    ];
+    for (const s of all) {
+      const stack: string[] = [];
+      for (const line of s.split("\n").map((l) => l.trim())) {
+        const open = line.match(/^(tell|repeat|try$|with timeout|if .* then$|on joinRow)/)?.[1];
+        const close = line.match(/^end (tell|repeat|try|timeout|if|joinRow)$/)?.[1];
+        if (open) stack.push(open.split(" ")[0] === "if" ? "if" : open.split(" ").pop()!);
+        if (close) expect(stack.pop()).toBe(close);
+      }
+      expect(stack).toEqual([]);
     }
   });
 });
