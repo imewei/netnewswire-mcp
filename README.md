@@ -10,13 +10,11 @@ An MCP server that connects Claude to [NetNewsWire](https://netnewswire.com/) vi
 
 ## Installation
 
-> **Known issue in the published 0.1.4** (Options 1 and 3): `mark_articles` with several IDs can mark the wrong articles when articles in a feed share a publish date. This source tree contains the fix, so use Option 2 from this checkout until a newer version is released.
+This is a fork of [jellllly420/netnewswire-mcp](https://github.com/jellllly420/netnewswire-mcp). It has no packaged release, so install it from source.
 
-### Option 1: MCP Bundle (.mcpb)
+> **Don't use the upstream packages** (`npx @jellllly/netnewswire-mcp` or the upstream `.mcpb` download) for marking articles. In version 0.1.4, `mark_articles` with several IDs can mark the wrong articles when articles in a feed share a publish date. This fork fixes that.
 
-Download the `.mcpb` file from [Releases](https://github.com/jellllly420/netnewswire-mcp/releases) and double-click to install in Claude Desktop.
-
-### Option 2: Build from Source
+### 1. Build
 
 ```bash
 git clone https://github.com/imewei/netnewswire-mcp.git
@@ -25,7 +23,17 @@ npm install
 npm run build
 ```
 
-Then add to your Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json`):
+Keep this folder: your MCP client runs the server from it.
+
+### 2. Connect your client
+
+**Claude Code** (run in the same folder):
+
+```bash
+claude mcp add netnewswire -s user -- node "$PWD/dist/index.js"
+```
+
+**Claude Desktop:** add this to `~/Library/Application Support/Claude/claude_desktop_config.json`, with the full path to your folder:
 
 ```json
 {
@@ -38,24 +46,29 @@ Then add to your Claude Desktop config (`~/Library/Application Support/Claude/cl
 }
 ```
 
-For Claude Code, run this instead, then restart Claude Code:
+**Other MCP clients:** set up a stdio server with the command `node` and the same path as its argument.
+
+### 3. Restart and check
+
+Restart the client with NetNewsWire open, then ask it to "list my NetNewsWire feeds". If macOS asks for permission to control NetNewsWire, allow it.
+
+### Updating
 
 ```bash
-claude mcp add netnewswire -s user -- node /path/to/netnewswire-mcp/dist/index.js
+git pull
+npm install
+npm run build
 ```
 
-### Option 3: npx
+Then restart your client.
 
-```json
-{
-  "mcpServers": {
-    "netnewswire": {
-      "command": "npx",
-      "args": ["@jellllly/netnewswire-mcp"]
-    }
-  }
-}
-```
+### Replacing the upstream version
+
+Remove it before step 2, using whichever of these applies:
+
+- **Claude Code:** `claude mcp remove netnewswire -s user`
+- **Global npm install:** `npm uninstall -g @jellllly/netnewswire-mcp`
+- **Claude Desktop extension:** uninstall NetNewsWire in Settings → Extensions
 
 ## Tools
 
