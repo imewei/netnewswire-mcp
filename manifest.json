@@ -27,7 +27,7 @@
     },
     {
       "name": "get_articles",
-      "description": "Fetch articles with filters: unread, starred, by feed or folder."
+      "description": "Fetch articles with filters: unread, starred, by date, feed or folder."
     },
     {
       "name": "read_article",
@@ -36,6 +36,10 @@
     {
       "name": "mark_articles",
       "description": "Mark articles as read/unread or starred/unstarred."
+    },
+    {
+      "name": "mark_all_read",
+      "description": "Mark every unread article in one feed or folder as read."
     },
     {
       "name": "subscribe",

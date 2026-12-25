@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { createServer } from "./server.js";
 
 /**
  * Cross-layer regression tests for the server.ts ↔ scripts.ts seam.
@@ -51,6 +54,7 @@ describe("server.ts ↔ scripts.ts timeout alignment", () => {
   it.each([
     ["list_feeds", "scripts.listFeeds("],
     ["get_articles", "scripts.getArticles("],
+    ["mark_all_read", "scripts.markAllRead("],
   ])("%s calls runAppleScript with timeoutMs: 300_000", (tool, call) => {
     const block = callsiteFor(tool);
     expect(block).toContain(call);
@@ -64,5 +68,29 @@ describe("server.ts ↔ scripts.ts timeout alignment", () => {
     const block = callsiteFor("mark_articles");
     expect(block).toContain("scripts.markArticles(");
     expect(block).toContain("timeoutMs: 300_000");
+  });
+});
+
+describe("argument checks, before any AppleScript runs", () => {
+  async function call(name: string, args: Record<string, unknown>) {
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "test", version: "0" });
+    await Promise.all([createServer().connect(serverSide), client.connect(clientSide)]);
+    return client.callTool({ name, arguments: args });
+  }
+
+  it.each([{}, { feedUrl: "u", folderName: "f" }])(
+    "mark_all_read refuses %j, so it can never mark the whole library",
+    async (args) => {
+      const result = await call("mark_all_read", args);
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain("Give either feedUrl or folderName");
+    }
+  );
+
+  it.each(["yesterday", "2026-13-45", "12/24/2026"])("rejects the date %s", async (date) => {
+    const result = await call("mark_all_read", { feedUrl: "u", arrivedUntil: date });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toMatch(/ISO 8601|Not a valid date/);
   });
 });

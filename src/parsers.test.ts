@@ -68,8 +68,8 @@ describe("parseListFeeds", () => {
 describe("parseArticles", () => {
   it("parses article list", () => {
     const raw = [
-      "ARTICLE:id-1|My Article|https://example.com/post|false|true|March 1, 2026|My Blog|https://example.com/feed.xml|A summary",
-      "ARTICLE:id-2|Another|https://example.com/other|true|false|March 2, 2026|Other Feed|https://other.com/rss|",
+      "ARTICLE:id-1|My Article|https://example.com/post|false|true|March 1, 2026|My Blog|https://example.com/feed.xml|2026-3-1-0|2026-3-2-3661|A summary",
+      "ARTICLE:id-2|Another|https://example.com/other|true|false|March 2, 2026|Other Feed|https://other.com/rss|||",
     ].map(record).join("");
 
     const result = parseArticles(raw);
@@ -83,6 +83,7 @@ describe("parseArticles", () => {
         datePublished: "March 1, 2026",
         feed: "My Blog",
         feedUrl: "https://example.com/feed.xml",
+        dateArrived: new Date(2026, 2, 2, 1, 1, 1).toISOString(),
         summary: "A summary",
       },
       {
@@ -94,9 +95,23 @@ describe("parseArticles", () => {
         datePublished: "March 2, 2026",
         feed: "Other Feed",
         feedUrl: "https://other.com/rss",
+        dateArrived: "",
         summary: undefined,
       },
     ]);
+  });
+
+  it("sorts newest first across feeds, using arrival when unpublished", () => {
+    const row = (id: string, published: string, arrived: string) =>
+      record(`ARTICLE:${id}|t|u|false|false|d|f|fu|${published}|${arrived}|`);
+    const raw =
+      row("old", "2026-9-30-0", "2026-12-25-0") +
+      row("undated", "", "2026-12-2-0") +
+      row("late", "2026-12-10-7200", "2026-12-25-0") +
+      row("early", "2026-12-10-900", "2026-12-25-0");
+    const ids = (newestFirst: boolean) => parseArticles(raw, newestFirst).map((a) => a.id);
+    expect(ids(true)).toEqual(["late", "early", "undated", "old"]);
+    expect(ids(false)).toEqual(["old", "undated", "late", "early"]);
   });
 
   it("skips non-article lines", () => {
@@ -107,7 +122,7 @@ describe("parseArticles", () => {
   });
 
   it("keeps pipes and newlines inside fields", () => {
-    const fields = ["id", "A | B", "url", "false", "true", "date", "Feed | X", "feedUrl", "one\ntwo"];
+    const fields = ["id", "A | B", "url", "false", "true", "date", "Feed | X", "feedUrl", "", "", "one\ntwo"];
     const [article] = parseArticles("ARTICLE:" + fields.join("\x1f") + "\x1e");
     expect(article).toMatchObject({
       title: "A | B",

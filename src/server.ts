@@ -4,6 +4,16 @@ import { runAppleScript } from "./applescript/bridge.js";
 import { scripts } from "./applescript/scripts.js";
 import { parseListFeeds, parseArticles, parseFullArticle } from "./parsers.js";
 
+/** ISO 8601 text to a Date. A bare date means local midnight, not UTC. */
+function toDate(iso: string): Date {
+  return new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T00:00` : iso);
+}
+
+const isoDate = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}(T.+)?$/, "Use an ISO 8601 date or date-time")
+  .refine((s) => !Number.isNaN(toDate(s).getTime()), "Not a valid date");
+
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "NetNewsWire",
@@ -39,7 +49,7 @@ function registerTools(server: McpServer): void {
   // ── get_articles ────────────────────────────────────────────────
   server.tool(
     "get_articles",
-    "Fetch articles from NetNewsWire. Returns article metadata (ID, title, URL, date, read/starred status, feed name and feedUrl). Use read_article to get full content.",
+    "Fetch articles from NetNewsWire. Returns article metadata (ID, title, URL, date, read/starred status, feed name and feedUrl, arrival date). Use read_article to get full content. Without publishedSince, results are taken feed by feed until the limit; with it, they are the newest across all matching feeds.",
     {
       feedUrl: z
         .string()
@@ -57,6 +67,11 @@ function registerTools(server: McpServer): void {
         .boolean()
         .default(false)
         .describe("Only return starred articles"),
+      publishedSince: isoDate
+        .optional()
+        .describe(
+          "Only articles published at or after this ISO 8601 date or date-time, newest first across all matching feeds. A bare date means local midnight. Articles without a published date use their arrival date"
+        ),
       limit: z
         .number()
         .int()
@@ -66,12 +81,21 @@ function registerTools(server: McpServer): void {
         .describe("Maximum number of articles to return (default 50)"),
     },
     { title: "Get articles", readOnlyHint: true },
-    async ({ feedUrl, folderName, unreadOnly, starredOnly, limit }) => {
+    async ({ feedUrl, folderName, unreadOnly, starredOnly, publishedSince, limit }) => {
       const raw = await runAppleScript(
-        scripts.getArticles({ feedUrl, folderName, unreadOnly, starredOnly, limit }),
+        scripts.getArticles({
+          feedUrl,
+          folderName,
+          unreadOnly,
+          starredOnly,
+          publishedSince: publishedSince ? toDate(publishedSince) : undefined,
+          limit,
+        }),
         { timeoutMs: 300_000 }
       );
-      const articles = parseArticles(raw);
+      const articles = publishedSince
+        ? parseArticles(raw, true).slice(0, limit)
+        : parseArticles(raw);
       return {
         content: [
           {
@@ -164,6 +188,62 @@ function registerTools(server: McpServer): void {
             text: `Marked ${count} article(s) as ${action}.${missing > 0 ? ` ${missing} ID(s) not found.` : ""}`,
           },
         ],
+      };
+    }
+  );
+
+  // ── mark_all_read ───────────────────────────────────────────────
+  server.tool(
+    "mark_all_read",
+    "Mark every unread article in one feed or one folder as read, including articles that were never listed. To mark only specific articles, use mark_articles.",
+    {
+      feedUrl: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Feed to mark. Give either feedUrl or folderName, not both"),
+      folderName: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("Folder to mark. Give either feedUrl or folderName, not both"),
+      arrivedUntil: isoDate
+        .optional()
+        .describe(
+          "Only articles that arrived at or before this ISO 8601 date or date-time. Pass the latest dateArrived from a scan to leave articles that arrived afterwards unread. A bare date means the start of that day. Defaults to everything"
+        ),
+    },
+    { title: "Mark all as read", readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    async ({ feedUrl, folderName, arrivedUntil }) => {
+      if (!feedUrl === !folderName) {
+        return {
+          content: [{ type: "text", text: "Give either feedUrl or folderName, not both." }],
+          isError: true,
+        };
+      }
+      const raw = await runAppleScript(
+        scripts.markAllRead({
+          feedUrl,
+          folderName,
+          arrivedUntil: arrivedUntil ? toDate(arrivedUntil) : undefined,
+        }),
+        { timeoutMs: 300_000 }
+      );
+      if (raw.startsWith("ERROR:")) {
+        return {
+          content: [{ type: "text", text: raw.substring(6) }],
+          isError: true,
+        };
+      }
+      const [marked, unread] = raw.substring("MARKED:".length).split("/").map(Number);
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Marked ${marked} article(s) as read.${marked! < unread! ? ` ${unread! - marked!} could not be marked.` : ""}`,
+          },
+        ],
+        isError: marked! < unread!,
       };
     }
   );

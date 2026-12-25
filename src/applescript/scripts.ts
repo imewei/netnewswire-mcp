@@ -55,68 +55,55 @@ ${JOIN_ROW}`;
     folderName?: string;
     unreadOnly?: boolean;
     starredOnly?: boolean;
+    publishedSince?: Date;
     limit?: number;
   }) => {
     const limit = opts.limit ?? 50;
-
-    const filters = [
-      ...(opts.unreadOnly ? ["read is false"] : []),
-      ...(opts.starredOnly ? ["starred is true"] : []),
-    ];
     const articleBlock = articleRows(
-      filters,
+      [
+        ...(opts.unreadOnly
+          ? [{ whose: "read is false", record: "read of r is false" }]
+          : []),
+        ...(opts.starredOnly
+          ? [{ whose: "starred is true", record: "starred of r is true" }]
+          : []),
+      ],
       " and ",
       "articleCount",
       "maxArticles",
-      true
+      true,
+      // Feeds are newest first, so nothing after this one can qualify.
+      opts.publishedSince &&
+        "my articleDate(published date of r, arrived date of r) < sinceDate"
     );
-
-    // Build the feed iteration depending on filters
-    let feedIteration: string;
-    if (opts.feedUrl) {
-      feedIteration = `
-  repeat with acct in every account
-    repeat with nthFeed in ${feedsWithUrl(opts.feedUrl)}
-      if articleCount ≥ maxArticles then exit repeat
-${articleBlock}
-    end repeat
-  end repeat`;
-    } else if (opts.folderName) {
-      feedIteration = `
-  repeat with acct in every account
-    repeat with fld in every folder of acct
-      if articleCount ≥ maxArticles then exit repeat
-      if name of fld is "${escapeForAppleScript(opts.folderName)}" then
-        repeat with nthFeed in every feed of fld
-          if articleCount ≥ maxArticles then exit repeat
-${articleBlock}
-        end repeat
-      end if
-    end repeat
-  end repeat`;
-    } else {
-      feedIteration = `
-  repeat with acct in every account
-    if articleCount ≥ maxArticles then exit repeat
-    repeat with nthFeed in allFeeds of acct
-      if articleCount ≥ maxArticles then exit repeat
-${articleBlock}
-    end repeat
-  end repeat`;
-    }
+    // With a date, the caller sorts across feeds, and the first `limit` of each
+    // feed always contain the newest `limit` overall.
+    const body = opts.publishedSince
+      ? `
+        set articleCount to 0
+${articleBlock}`
+      : `
+        if articleCount ≥ maxArticles then exit repeat
+${articleBlock}`;
 
     return `
 tell application "NetNewsWire"
   set output to ""
   set articleCount to 0
-  set maxArticles to ${limit}
+  set maxArticles to ${limit}${
+    opts.publishedSince
+      ? `
+  set sinceDate to ${makeDate(opts.publishedSince)}`
+      : ""
+  }
   with timeout of 300 seconds
-${feedIteration}
+${forEachFeed(opts, body)}
   end timeout
   return output
 end tell
 ${JOIN_ROW}
-${opts.feedUrl ? FEEDS_WITH_URL : ""}`;
+${opts.feedUrl ? FEEDS_WITH_URL : ""}
+${opts.publishedSince ? MAKE_DATE + ARTICLE_DATE : ""}`;
   },
 
   /**
@@ -190,9 +177,7 @@ tell application "NetNewsWire"
           --   -609  connection invalid
           --   -1712 Apple Event timed out (despite the outer 300s wrapper)
           --   -1743 not authorized (automation permission denied)
-          if errNum is -128 or errNum is -600 or errNum is -609 or errNum is -1712 or errNum is -1743 then
-            error errMsg number errNum
-          end if
+          ${RERAISE_SYSTEMIC}
         end try
       end repeat
     end repeat
@@ -268,9 +253,7 @@ tell application "NetNewsWire"
           --   -609  connection invalid
           --   -1712 Apple Event timed out (despite the outer 300s wrapper)
           --   -1743 not authorized (automation permission denied)
-          if errNum is -128 or errNum is -600 or errNum is -609 or errNum is -1712 or errNum is -1743 then
-            error errMsg number errNum
-          end if
+          ${RERAISE_SYSTEMIC}
         end try
       end repeat
     end repeat
@@ -278,6 +261,55 @@ tell application "NetNewsWire"
   return "MARKED:" & matchCount
 end tell
 ${feedUrl ? FEEDS_WITH_URL : ""}`;
+  },
+
+  /**
+   * Mark every unread article of one feed or folder as read, optionally only
+   * those that arrived at or before `arrivedUntil`.
+   *
+   * Writes by `article id`, like markArticles. Errors on single articles are
+   * skipped and show up as MARKED being lower than the unread total.
+   */
+  markAllRead: (opts: {
+    feedUrl?: string;
+    folderName?: string;
+    arrivedUntil?: Date;
+  }) => {
+    // Arrival times have fractions of a second that callers never see.
+    const cutoff =
+      opts.arrivedUntil && new Date(opts.arrivedUntil.getTime() + 1000);
+    const body = `
+        set feedCount to feedCount + 1
+        repeat with r in (get properties of every article of nthFeed)
+          if read of r is false${cutoff ? " and arrived date of r < cutoffDate" : ""} then
+            set unreadCount to unreadCount + 1
+            try
+              set wantedId to id of r
+              set read of (article id wantedId of nthFeed) to true
+              set markedCount to markedCount + 1
+            on error errMsg number errNum
+              ${RERAISE_SYSTEMIC}
+            end try
+          end if
+        end repeat`;
+    return `
+tell application "NetNewsWire"
+  set feedCount to 0
+  set unreadCount to 0
+  set markedCount to 0${
+    cutoff
+      ? `
+  set cutoffDate to ${makeDate(cutoff)}`
+      : ""
+  }
+  with timeout of 300 seconds
+${forEachFeed(opts, body)}
+  end timeout
+  if feedCount is 0 then return "ERROR:No matching feed or folder found"
+  return "MARKED:" & markedCount & "/" & unreadCount
+end tell
+${opts.feedUrl ? FEEDS_WITH_URL : ""}
+${cutoff ? MAKE_DATE : ""}`;
   },
 
   /**
@@ -386,7 +418,10 @@ tell application "NetNewsWire"
         if matchCount ≥ maxResults then exit repeat
         try
 ${articleRows(
-  ["title", "html", "contents", "summary"].map((p) => `${p} contains searchTerm`),
+  ["title", "html", "contents", "summary"].map((p) => ({
+    whose: `${p} contains searchTerm`,
+    record: `${p} of r contains searchTerm`,
+  })),
   " or ",
   "matchCount",
   "maxResults",
@@ -401,9 +436,7 @@ ${articleRows(
           --   -609  connection invalid
           --   -1712 Apple Event timed out (despite the outer 300s wrapper)
           --   -1743 not authorized (automation permission denied)
-          if errNum is -128 or errNum is -600 or errNum is -609 or errNum is -1712 or errNum is -1743 then
-            error errMsg number errNum
-          end if
+          ${RERAISE_SYSTEMIC}
         end try
       end repeat
     end repeat
@@ -478,8 +511,74 @@ on feedsWithUrl(acct, wantedUrl)
 end feedsWithUrl`;
 
 /**
- * Emit one ARTICLE record per article of `nthFeed` that passes `tests`
- * ("property comparison", joined by `joiner`; none means every article).
+ * Codes the user has to act on; anything else affects one feed or article only.
+ * -128 cancelled, -600 not running, -609 connection invalid, -1712 timed out,
+ * -1743 not authorized.
+ */
+const RERAISE_SYSTEMIC = `if errNum is -128 or errNum is -600 or errNum is -609 or errNum is -1712 or errNum is -1743 then
+                error errMsg number errNum
+              end if`;
+
+/** Run `body` (AppleScript using `nthFeed`) for a feed, a folder, or every feed. */
+function forEachFeed(
+  scope: { feedUrl?: string; folderName?: string },
+  body: string
+): string {
+  if (!scope.feedUrl && scope.folderName) {
+    return `
+  repeat with acct in every account
+    repeat with fld in every folder of acct
+      if name of fld is "${escapeForAppleScript(scope.folderName)}" then
+        repeat with nthFeed in every feed of fld
+${body}
+        end repeat
+      end if
+    end repeat
+  end repeat`;
+  }
+  return `
+  repeat with acct in every account
+    repeat with nthFeed in ${scope.feedUrl ? feedsWithUrl(scope.feedUrl) : "allFeeds of acct"}
+${body}
+    end repeat
+  end repeat`;
+}
+
+/** AppleScript date for a JS date, in local time (needs MAKE_DATE). */
+function makeDate(date: Date): string {
+  const seconds =
+    date.getHours() * 3600 + date.getMinutes() * 60 + date.getSeconds();
+  return `my makeDate(${date.getFullYear()}, ${date.getMonth() + 1}, ${date.getDate()}, ${seconds})`;
+}
+
+/** Builds a date from numbers, because `date "..."` depends on the Mac's locale. */
+const MAKE_DATE = `
+on makeDate(y, m, d, secs)
+  set theDate to current date
+  set day of theDate to 1
+  set year of theDate to y
+  set month of theDate to m
+  set day of theDate to d
+  set time of theDate to secs
+  return theDate
+end makeDate`;
+
+/** The date NetNewsWire sorts by: many articles have no published date. */
+const ARTICLE_DATE = `
+on articleDate(published, arrived)
+  if published is missing value then return arrived
+  return published
+end articleDate`;
+
+/** An article filter, as a `whose` clause and as a test on record `r`. */
+interface ArticleTest {
+  whose: string;
+  record: string;
+}
+
+/**
+ * Emit one ARTICLE record per article of `nthFeed` that passes `tests`, joined
+ * by `joiner`; none means every article. `stopWhen` ends the feed early.
  *
  * NetNewsWire re-reads the feed for every Apple Event and returns articles with
  * equal dates in a different order each time (Feed+Scriptability.swift sorts a
@@ -490,26 +589,32 @@ end feedsWithUrl`;
  * so it is used only to skip feeds without a match.
  */
 function articleRows(
-  tests: string[],
+  tests: ArticleTest[],
   joiner: " and " | " or ",
   counter: string,
   max: string,
-  withSummary: boolean
+  withSummary: boolean,
+  stopWhen?: string
 ): string {
-  const anyMatch = tests.length
-    ? `(count of (every article of nthFeed whose (${tests.join(joiner)}))) > 0`
+  const whose = tests.map((t) => t.whose).join(joiner);
+  // With an early stop, counting first takes longer than it saves.
+  const anyMatch = whose && !stopWhen
+    ? `(count of (every article of nthFeed whose (${whose}))) > 0`
     : "true";
-  // "read is false" on the article becomes "read of r is false" on the record.
-  const recordMatches =
-    tests.map((t) => t.replace(" ", " of r ")).join(joiner) || "true";
+  const recordMatches = tests.map((t) => t.record).join(joiner) || "true";
   return `
           if ${anyMatch} then
             set aFeedUrl to ""
             repeat with r in (get properties of every article of nthFeed)
-              if ${counter} ≥ ${max} then exit repeat
+              if ${counter} ≥ ${max} then exit repeat${
+                stopWhen
+                  ? `
+              if ${stopWhen} then exit repeat`
+                  : ""
+              }
               if ${recordMatches} then
                 if aFeedUrl is "" then set {aFeed, aFeedUrl} to {name of nthFeed, url of nthFeed}
-                set output to output & "ARTICLE:" & my joinRow({id of r, title of r, url of r, read of r, starred of r, published date of r, aFeed, aFeedUrl${
+                set output to output & "ARTICLE:" & my joinRow({id of r, title of r, url of r, read of r, starred of r, published date of r, aFeed, aFeedUrl, my dateStamp(published date of r), my dateStamp(arrived date of r)${
                   withSummary ? ", summary of r" : ""
                 }})
                 set ${counter} to ${counter} + 1
@@ -537,4 +642,9 @@ on joinRow(rowValues)
   end repeat
   set AppleScript's text item delimiters to character id 31
   return (cells as text) & character id 30
-end joinRow`;
+end joinRow
+
+on dateStamp(d)
+  if d is missing value then return ""
+  return ((year of d) as text) & "-" & ((month of d) as integer) & "-" & (day of d) & "-" & (time of d)
+end dateStamp`;

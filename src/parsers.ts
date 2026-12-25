@@ -70,27 +70,43 @@ export interface ArticleSummary {
   datePublished: string;
   feed: string;
   feedUrl: string;
+  /** ISO 8601 */
+  dateArrived: string;
   summary?: string;
 }
 
-export function parseArticles(raw: string): ArticleSummary[] {
-  const articles: ArticleSummary[] = [];
+/** `newestFirst` sorts by published date, or arrival date if there is none. */
+export function parseArticles(raw: string, newestFirst = false): ArticleSummary[] {
+  const rows: { time: number; article: ArticleSummary }[] = [];
   for (const line of raw.split(RECORD_END)) {
     if (!line.startsWith("ARTICLE:")) continue;
     const parts = line.substring(8).split(FIELD_SEP);
-    articles.push({
-      id: parts[0] ?? "",
-      title: parts[1] ?? "",
-      url: parts[2] ?? "",
-      read: parts[3] === "true",
-      starred: parts[4] === "true",
-      datePublished: parts[5] ?? "",
-      feed: parts[6] ?? "",
-      feedUrl: parts[7] ?? "",
-      summary: parts[8] || undefined,
+    const arrived = parseDateStamp(parts[9]);
+    rows.push({
+      time: (parseDateStamp(parts[8]) ?? arrived)?.getTime() ?? 0,
+      article: {
+        id: parts[0] ?? "",
+        title: parts[1] ?? "",
+        url: parts[2] ?? "",
+        read: parts[3] === "true",
+        starred: parts[4] === "true",
+        datePublished: parts[5] ?? "",
+        feed: parts[6] ?? "",
+        feedUrl: parts[7] ?? "",
+        dateArrived: arrived?.toISOString() ?? "",
+        summary: parts[10] || undefined,
+      },
     });
   }
-  return articles;
+  if (newestFirst) rows.sort((a, b) => b.time - a.time);
+  return rows.map((row) => row.article);
+}
+
+/** Parse "year-month-day-secondsSinceMidnight" in local time. */
+function parseDateStamp(stamp?: string): Date | undefined {
+  if (!stamp) return undefined;
+  const [year, month, day, seconds] = stamp.split("-").map(Number);
+  return new Date(year!, month! - 1, day!, 0, 0, seconds!);
 }
 
 export interface FullArticle {

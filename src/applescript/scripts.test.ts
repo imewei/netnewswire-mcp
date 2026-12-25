@@ -248,6 +248,64 @@ describe("scripts.getArticles", () => {
   });
 });
 
+describe("scripts.getArticles publishedSince", () => {
+  const since = new Date(2026, 11, 24, 13, 30, 5);
+
+  it("builds the date from numbers, so the Mac's locale does not matter", () => {
+    const s = scripts.getArticles({ publishedSince: since });
+    expect(s).toContain("set sinceDate to my makeDate(2026, 12, 24, 48605)");
+    expect(s).toContain("on makeDate(y, m, d, secs)");
+  });
+
+  it("stops at the first older article, using arrival when unpublished", () => {
+    const s = scripts.getArticles({ publishedSince: since, unreadOnly: true });
+    expect(s).toContain(
+      "if my articleDate(published date of r, arrived date of r) < sinceDate then exit repeat"
+    );
+    expect(s).toContain("if read of r is false then");
+    expect(s).not.toContain("whose");
+    expect(scripts.getArticles({ unreadOnly: true })).not.toContain("sinceDate");
+  });
+
+  it("applies the limit per feed, so no feed hides newer articles in another", () => {
+    expect(scripts.getArticles({ publishedSince: since })).toMatch(
+      /repeat with nthFeed in allFeeds of acct\s+set articleCount to 0/
+    );
+    expect(scripts.getArticles({})).not.toMatch(/nthFeed in allFeeds of acct\s+set articleCount/);
+  });
+});
+
+describe("scripts.markAllRead", () => {
+  it("writes unread articles by exact ID, never through `whose`", () => {
+    const s = scripts.markAllRead({ feedUrl: "u" });
+    expect(s).toContain('repeat with nthFeed in my feedsWithUrl(acct, "u")');
+    expect(s).toContain("if read of r is false then");
+    expect(s).toContain("set read of (article id wantedId of nthFeed) to true");
+    expect(s).not.toContain("whose");
+    expect(s).not.toContain("cutoffDate");
+  });
+
+  it("scopes to a folder", () => {
+    const s = scripts.markAllRead({ folderName: 'A "B"' });
+    expect(s).toContain('if name of fld is "A \\"B\\"" then');
+    expect(s).not.toContain("allFeeds");
+  });
+
+  it("includes articles that arrived within the cutoff's second", () => {
+    const s = scripts.markAllRead({ feedUrl: "u", arrivedUntil: new Date(2026, 11, 24, 0, 0, 59) });
+    expect(s).toContain("arrived date of r < cutoffDate");
+    expect(s).toContain("set cutoffDate to my makeDate(2026, 12, 24, 60)");
+  });
+
+  it("reports an unknown feed or folder, and re-raises systemic errors", () => {
+    const s = scripts.markAllRead({ feedUrl: "u" });
+    expect(s).toContain('if feedCount is 0 then return "ERROR:');
+    for (const code of [-128, -600, -609, -1712, -1743]) {
+      expect(s).toContain(`errNum is ${code}`);
+    }
+  });
+});
+
 describe("scripts.readArticle", () => {
   // ── Performance-critical structure (pre-emptive fix mirroring #2 / #4) ─
   //
@@ -381,6 +439,9 @@ describe("generated AppleScript", () => {
       scripts.getArticles({}),
       scripts.getArticles({ feedUrl: "u", unreadOnly: true }),
       scripts.getArticles({ folderName: "f" }),
+      scripts.getArticles({ feedUrl: "u", publishedSince: new Date() }),
+      scripts.markAllRead({ feedUrl: "u", arrivedUntil: new Date() }),
+      scripts.markAllRead({ folderName: "f" }),
       scripts.readArticle("x"),
       scripts.readArticle("x", "u"),
       scripts.markArticles(["x"], "read", "u"),
@@ -389,8 +450,8 @@ describe("generated AppleScript", () => {
     for (const s of all) {
       const stack: string[] = [];
       for (const line of s.split("\n").map((l) => l.trim())) {
-        const open = line.match(/^(tell|repeat|try$|with timeout|if .* then$|considering|on joinRow|on feedsWithUrl)/)?.[1];
-        const close = line.match(/^end (tell|repeat|try|timeout|if|considering|joinRow|feedsWithUrl)$/)?.[1];
+        const open = line.match(/^(tell|repeat|try$|with timeout|if .* then$|considering|on (?!error)\w+)/)?.[1];
+        const close = line.match(/^end (tell|repeat|try|timeout|if|considering|joinRow|feedsWithUrl|dateStamp|makeDate|articleDate)$/)?.[1];
         if (open) stack.push(open.split(" ")[0] === "if" ? "if" : open.split(" ").pop()!);
         if (close) expect(stack.pop()).toBe(close);
       }

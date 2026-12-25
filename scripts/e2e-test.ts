@@ -153,7 +153,7 @@ async function run() {
 
   const tools = (toolsResult.result as Record<string, unknown>)?.tools as Array<Record<string, string>>;
   const toolNames = tools?.map((t) => t.name) ?? [];
-  const expectedTools = ["list_feeds", "get_articles", "read_article", "mark_articles", "subscribe", "search_articles"];
+  const expectedTools = ["list_feeds", "get_articles", "read_article", "mark_articles", "mark_all_read", "subscribe", "search_articles"];
   for (const name of expectedTools) {
     assert(toolNames.includes(name), `Tool "${name}" is registered`);
   }
@@ -183,6 +183,13 @@ async function run() {
     assert(!many.isError, "get_articles (200 unread) succeeds", many.text);
     const keys = (parseJson(many.text) ?? []).map((a: { id: string; feedUrl: string }) => `${a.feedUrl} ${a.id}`);
     assert(new Set(keys).size === keys.length, "No article is returned twice");
+
+    const since = await callTool("get_articles", { limit: 50, publishedSince: "2000-01-01", feedUrl: parseJson(recent.text)?.[0]?.feedUrl });
+    assert(!since.isError && parseJson(since.text)?.length > 0, "get_articles (publishedSince) succeeds", since.text);
+
+    // Only calls that cannot match an article: this script must stay read-only.
+    const unknown = await callTool("mark_all_read", { feedUrl: "https://example.invalid/no-such-feed" });
+    assert(unknown.isError && unknown.text.includes("No matching feed"), "mark_all_read reports an unknown feed", unknown.text);
 
     const articles = [...(parseJson(recent.text) ?? []), ...(parseJson(unread.text) ?? []).slice(0, 3)];
     if (articles.length) {

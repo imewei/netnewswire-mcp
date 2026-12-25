@@ -75,10 +75,11 @@ Remove it before step 2, using whichever of these applies:
 | Tool | Changes data | Description |
 |------|:---:|-------------|
 | `list_feeds` | | List accounts, folders and feeds |
-| `get_articles` | | List articles, filtered by read state, star, feed or folder |
+| `get_articles` | | List articles, filtered by date, read state, star, feed or folder |
 | `read_article` | | Get one article's full content |
 | `search_articles` | | Find articles containing a keyword or phrase |
 | `mark_articles` | ✓ | Mark articles read, unread, starred or unstarred |
+| `mark_all_read` | ✓ | Mark everything unread in one feed or folder as read |
 | `subscribe` | ✓ | Subscribe to an RSS/Atom feed |
 
 ### `list_feeds`
@@ -97,11 +98,17 @@ Returns accounts as `{name, active, feeds, folders}`. Each feed is `{name, url, 
 | `folderName` | string | | Only feeds in this folder |
 | `unreadOnly` | boolean | `false` | Can be combined with `starredOnly` |
 | `starredOnly` | boolean | `false` | |
+| `publishedSince` | string | | Only articles published at or after this ISO 8601 date or date-time, e.g. `2026-12-24` (local midnight) or `2026-12-24T18:00:00Z` |
 | `limit` | integer | `50` | 1–200 |
 
-Returns `{id, title, url, read, starred, datePublished, feed, feedUrl, summary}` per article. `summary` is omitted when the article has none.
+Returns `{id, title, url, read, starred, datePublished, feed, feedUrl, dateArrived, summary}` per article. `dateArrived` is when NetNewsWire first saw the article, in ISO 8601. `summary` is omitted when the article has none.
 
-Articles come feed by feed, newest first within each feed, until `limit` is reached. They are **not** the newest across all feeds, and there is no date filter. To cover a large library, go folder by folder or feed by feed.
+Which articles you get depends on `publishedSince`:
+
+- **With it:** the newest articles across all matching feeds, newest first. Articles without a published date use their arrival date. This reads every matching feed, which takes several seconds on a library of a few hundred feeds. Add `folderName` or `feedUrl` to make it faster.
+- **Without it:** articles feed by feed, newest first within each feed, until `limit` is reached. This is fast, but they are **not** the newest across all feeds.
+
+An article can arrive days after its published date, so `publishedSince` can miss new arrivals. Use `unreadOnly` to catch those.
 
 ### `read_article`
 
@@ -131,6 +138,18 @@ Returns the same fields as `get_articles`, without `summary`, in the same feed-b
 
 Reports how many articles were marked and how many IDs were not found.
 
+### `mark_all_read`
+
+| Parameter | Type | Default | Notes |
+|-----------|------|---------|-------|
+| `feedUrl` | string | | Give either this or `folderName`, not both |
+| `folderName` | string | | |
+| `arrivedUntil` | string | everything | Only articles that arrived at or before this ISO 8601 date or date-time. A bare date means the start of that day |
+
+Marks articles you may never have seen, and there is no undo. To mark only articles from a list, use `mark_articles`. To mark a whole feed after scanning it, pass the latest `dateArrived` from the scan as `arrivedUntil`, so anything that arrived afterwards stays unread.
+
+It cannot mark the whole library at once.
+
 ### `subscribe`
 
 | Parameter | Type | Default | Notes |
@@ -146,9 +165,13 @@ Article IDs are only unique within a feed, so `feedUrl` makes sure the right art
 
 **Scan, summarize, then mark as read:**
 
-> "Get the unread articles in my News folder and summarize the most interesting ones. Star the ones I should read in full, and mark the rest as read."
+> "Get my unread articles from the last day and summarize the most interesting ones. Star the ones I should read in full, and mark the rest as read."
 
 Claude does this with `get_articles`, then `mark_articles` using the returned IDs, so only articles it has seen are marked.
+
+**Clear a backlog:**
+
+> "Mark everything in my News folder that arrived before December as read."
 
 **Topic research:**
 
