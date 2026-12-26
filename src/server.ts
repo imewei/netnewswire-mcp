@@ -175,7 +175,7 @@ function registerTools(server: McpServer): void {
         .string()
         .optional()
         .describe(
-          "Only touch this feed (the feedUrl returned by get_articles or search_articles). Use when all IDs are from one feed: much faster, and article IDs are only unique within a feed"
+          "Only touch this feed (the feedUrl returned by get_articles or search_articles). Use when all IDs are from one feed: much faster, and article IDs are only unique within a feed. Without it, an ID that several feeds share is marked in all of them"
         ),
     },
     { title: "Mark articles", readOnlyHint: false, destructiveHint: false, idempotentHint: true },
@@ -210,7 +210,7 @@ function registerTools(server: McpServer): void {
         .string()
         .min(1)
         .optional()
-        .describe("Feed to mark, exactly as listed. Give either feedUrl or folderName, not both"),
+        .describe("Feed to mark, exactly as listed (case-sensitive). Give either feedUrl or folderName, not both"),
       folderName: z
         .string()
         .min(1)

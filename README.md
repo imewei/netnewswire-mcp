@@ -134,7 +134,7 @@ Returns the same fields as `get_articles`, without `summary`, in the same feed-b
 |-----------|------|---------|-------|
 | `articleIds` | string[] | required | 1–200 IDs |
 | `action` | string | required | `read`, `unread`, `starred` or `unstarred` |
-| `feedUrl` | string | | Use when all IDs are from one feed |
+| `feedUrl` | string | | Use when all IDs are from one feed. Without it, an ID that several feeds share is marked in all of them |
 
 Reports how many articles were marked and how many IDs were not found.
 
@@ -143,10 +143,12 @@ Reports how many articles were marked and how many IDs were not found.
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `feedUrl` | string | | Give either this or `folderName`, not both |
-| `folderName` | string | | Case-sensitive here, unlike in `get_articles` |
+| `folderName` | string | | |
 | `arrivedUntil` | string | everything | Only articles that arrived at or before this ISO 8601 date or date-time. A bare date means the start of that day |
 
 Marks articles you may never have seen, and there is no undo. To mark only articles from a list, use `mark_articles`. To mark a whole feed after scanning it, pass the latest `dateArrived` from the scan as `arrivedUntil`, so anything that arrived afterwards stays unread.
+
+Both names must match exactly, including upper and lower case. The other tools ignore case in feed URLs and folder names.
 
 It cannot mark the whole library at once. With a very large backlog it stops after 4 minutes and says so; repeat the call to continue.
 
@@ -159,7 +161,7 @@ It cannot mark the whole library at once. With a very large backlog it stops aft
 
 ### Why pass `feedUrl`?
 
-Article IDs are only unique within a feed, so `feedUrl` makes sure the right article is used. It is also faster when an article is hard to find: without it, every feed may have to be checked.
+Article IDs are only unique within a feed, so `feedUrl` makes sure the right article is used. It is also faster: without it, `mark_articles` checks every feed, and `read_article` may have to.
 
 ## Example Workflow
 

@@ -33,7 +33,7 @@ describe("scripts.markArticles", () => {
     it("keeps going after one article fails, and counts it", () => {
       const s = scripts.markArticles(["a", "b"], "read");
       expect(s).toMatch(
-        /try\s+set read of \(article id wantedId of nthFeed\) to true[\s\S]*set failCount to failCount \+ 1\s+end try/
+        /try\s+set read of \(article id wantedId of nthFeed\) to true[\s\S]*set end of failedIds to wantedId\s+end try/
       );
     });
 
@@ -48,17 +48,18 @@ describe("scripts.markArticles", () => {
       expect(s).toContain("end timeout");
     });
 
-    it("declares totalIds matching the array length", () => {
-      const s = scripts.markArticles(["a", "b", "c"], "starred");
-      expect(s).toContain("set totalIds to 3");
+    it("checks every feed, because feeds can share an article ID", () => {
+      const s = scripts.markArticles(["abc"], "read");
+      expect(s).toContain("repeat with nthFeed in allFeeds of acct");
+      expect(s).not.toContain("exit repeat");
     });
 
-    it("has early-exit checks at both the account and feed loop levels", () => {
-      const s = scripts.markArticles(["abc"], "starred");
-      const matches = s.match(/if matchCount ≥ totalIds then exit repeat/g);
-      // One before the feed loop, one before the article scan — without
-      // these, even a single-article mark walks the entire library.
-      expect(matches?.length).toBeGreaterThanOrEqual(2);
+    it("counts an ID as failed only if no copy of it was marked", () => {
+      const s = scripts.markArticles(["abc"], "read");
+      expect(s).toContain("set end of failedIds to wantedId");
+      expect(s).toMatch(
+        /if foundIds does not contain \{failedId\} then\s+set end of foundIds to failedId\s+set failCount to failCount \+ 1/
+      );
     });
 
     it("returns the MARKED: prefix the server.ts parser expects", () => {
@@ -66,10 +67,9 @@ describe("scripts.markArticles", () => {
       expect(s).toContain('return "MARKED:" & matchCount & "/" & failCount');
     });
 
-    it("scales totalIds correctly with batch size", () => {
+    it("includes every ID of a batch", () => {
       const ids = Array.from({ length: 50 }, (_, i) => `id-${i}`);
       const s = scripts.markArticles(ids, "starred");
-      expect(s).toContain("set totalIds to 50");
       // First and last IDs make it into the list.
       expect(s).toContain('"id-0"');
       expect(s).toContain('"id-49"');
@@ -310,9 +310,17 @@ describe("scripts.markAllRead", () => {
     expect(scripts.markAllRead({ folderName: "ai" })).toMatch(
       /considering case[\s\S]*if name of fld is "ai" then[\s\S]*end considering/
     );
+    // The handler inherits this from its caller, so it must be called inside.
     expect(scripts.markAllRead({ feedUrl: "u" })).toMatch(
-      /considering case\s+if url of r is wantedUrl/
+      /considering case[\s\S]*my feedsWithUrl\(acct, "u"\)[\s\S]*end considering/
     );
+  });
+
+  it("leaves feed matching case-insensitive for the other tools", () => {
+    for (const s of [scripts.getArticles({ feedUrl: "u" }), scripts.readArticle("x", "u")]) {
+      expect(s).toContain("my feedsWithUrl(acct");
+      expect(s).not.toContain("considering case");
+    }
   });
 
   it("stops before the subprocess timeout and says so", () => {

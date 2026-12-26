@@ -191,8 +191,9 @@ ${feedUrl ? FEEDS_WITH_URL : ""}`,
    *
    * Performance notes (fixes #2, #4):
    * - Reads each feed's IDs in one Apple Event, then writes by `article id`.
-   * - Early-exits as soon as every requested ID has been matched, so we
-   *   don't keep scanning feeds we no longer need to look at.
+   * - Without `feedUrl` it checks every feed, about 9 ms each. It must not stop
+   *   once every ID was seen: feeds can share an article ID, and the copy the
+   *   caller listed may be in a later feed.
    * - Wraps in `with timeout` so individual Apple Events don't fail with
    *   a -1712 default-timeout error on large libraries.
    *
@@ -220,16 +221,14 @@ ${feedUrl ? FEEDS_WITH_URL : ""}`,
       .join(", ");
     return `
 tell application "NetNewsWire"
-  set totalIds to ${articleIds.length}
   set matchCount to 0
   set failCount to 0
   set wantedIds to {${wantedIds}}
   set foundIds to {}
+  set failedIds to {}
   with timeout of 300 seconds
     repeat with acct in every account
-      if matchCount ≥ totalIds then exit repeat
       repeat with nthFeed in ${feedUrl ? feedsWithUrl(feedUrl) : "allFeeds of acct"}
-        if matchCount ≥ totalIds then exit repeat
         try
           set feedIds to id of every article of nthFeed
           considering case
@@ -244,7 +243,7 @@ tell application "NetNewsWire"
                   end if
                 on error errMsg number errNum
                   ${RERAISE_SYSTEMIC}
-                  set failCount to failCount + 1
+                  set end of failedIds to wantedId
                 end try
               end if
             end repeat
@@ -264,6 +263,16 @@ tell application "NetNewsWire"
       end repeat
     end repeat
   end timeout
+  -- Count each ID once, and as failed only if no copy of it was marked.
+  considering case
+    repeat with failedId in failedIds
+      set failedId to failedId as text
+      if foundIds does not contain {failedId} then
+        set end of foundIds to failedId
+        set failCount to failCount + 1
+      end if
+    end repeat
+  end considering
   return "MARKED:" & matchCount & "/" & failCount
 end tell
 ${feedUrl ? FEEDS_WITH_URL : ""}`;
@@ -515,16 +524,15 @@ function feedsWithUrl(feedUrl: string): string {
 
 /**
  * AppleScript handler finding feeds by URL. One Apple Event for the whole
- * account: asking each feed for its URL costs about 9 ms per feed.
+ * account: asking each feed for its URL costs about 9 ms per feed. Ignores
+ * case unless called inside `considering case`, which carries over.
  */
 const FEEDS_WITH_URL = `
 on feedsWithUrl(acct, wantedUrl)
   set matches to {}
   tell application "NetNewsWire"
     repeat with r in (get properties of allFeeds of acct)
-      considering case
-        if url of r is wantedUrl then set end of matches to feed id (id of r) of acct
-      end considering
+      if url of r is wantedUrl then set end of matches to feed id (id of r) of acct
     end repeat
   end tell
   return matches
