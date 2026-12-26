@@ -153,7 +153,7 @@ async function run() {
 
   const tools = (toolsResult.result as Record<string, unknown>)?.tools as Array<Record<string, string>>;
   const toolNames = tools?.map((t) => t.name) ?? [];
-  const expectedTools = ["list_feeds", "get_articles", "read_article", "mark_articles", "mark_all_read", "subscribe", "search_articles"];
+  const expectedTools = ["list_feeds", "get_articles", "read_article", "get_current_article", "mark_articles", "mark_all_read", "subscribe", "search_articles"];
   for (const name of expectedTools) {
     assert(toolNames.includes(name), `Tool "${name}" is registered`);
   }

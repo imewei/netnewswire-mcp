@@ -226,7 +226,7 @@ describe("scripts.getArticles", () => {
 
   it("scopes by feed URL when feedUrl is given", () => {
     const s = scripts.getArticles({ feedUrl: "https://example.com/feed.xml" });
-    expect(s).toContain('repeat with nthFeed in my feedsWithUrl(acct, "https://example.com/feed.xml")');
+    expect(s).toContain('repeat with nthFeed in my feedsWithUrl(acct, {"https://example.com/feed.xml"})');
   });
 
   it("scopes by folder name when folderName is given", () => {
@@ -246,7 +246,7 @@ describe("scripts.getArticles", () => {
 
   it("escapes feed URLs containing quotes", () => {
     const s = scripts.getArticles({ feedUrl: 'https://e.com/"x"' });
-    expect(s).toContain('my feedsWithUrl(acct, "https://e.com/\\"x\\"")');
+    expect(s).toContain('my feedsWithUrl(acct, {"https://e.com/\\"x\\""})');
   });
 
   it("emits the ARTICLE: record prefix the parser expects", () => {
@@ -287,7 +287,7 @@ describe("scripts.getArticles publishedSince", () => {
 describe("scripts.markAllRead", () => {
   it("writes unread articles by exact ID, never through `whose`", () => {
     const s = scripts.markAllRead({ feedUrl: "u" });
-    expect(s).toContain('repeat with nthFeed in my feedsWithUrl(acct, "u")');
+    expect(s).toContain('repeat with nthFeed in my feedsWithUrl(acct, {"u"})');
     expect(s).toContain("if read of r is false then");
     expect(s).toContain("set read of (article id wantedId of nthFeed) to true");
     expect(s).not.toContain("whose");
@@ -312,7 +312,7 @@ describe("scripts.markAllRead", () => {
     );
     // The handler inherits this from its caller, so it must be called inside.
     expect(scripts.markAllRead({ feedUrl: "u" })).toMatch(
-      /considering case[\s\S]*my feedsWithUrl\(acct, "u"\)[\s\S]*end considering/
+      /considering case[\s\S]*my feedsWithUrl\(acct, \{"u"\}\)[\s\S]*end considering/
     );
   });
 
@@ -368,10 +368,9 @@ describe("scripts.readArticle", () => {
       // markArticles' `exit repeat`. Without this, even a successful
       // match would keep scanning every remaining feed before answering.
       const s = scripts.readArticle("abc");
-      // The return must be assembled from a matched article (TITLE:...)
-      // and live inside the loop body, before the not-found sentinel.
+      // The return must be assembled from a matched article and live inside the loop body, before the not-found sentinel.
       const notFoundIdx = s.indexOf('"ERROR:Article not found"');
-      const titleReturnIdx = s.indexOf('return "TITLE:"');
+      const titleReturnIdx = s.indexOf("return my joinRow({id of a, title of a");
       expect(titleReturnIdx).toBeGreaterThan(0);
       expect(notFoundIdx).toBeGreaterThan(titleReturnIdx);
     });
@@ -433,17 +432,16 @@ describe("scripts.readArticle", () => {
   });
 
   // ── Output contract for parseFullArticle ─────────────────────────────
-  it("emits all field prefixes the parseFullArticle parser expects", () => {
-    const s = scripts.readArticle("x");
-    for (const prefix of ["TITLE:", "URL:", "FEED:", "DATE:", "READ:", "STARRED:", "AUTHORS:", "SUMMARY:", "HTML:", "TEXT:"]) {
-      expect(s).toContain(`"${prefix}"`);
-    }
+  it("emits the fields in the order parseFullArticle expects", () => {
+    expect(scripts.readArticle("x")).toContain(
+      "{id of a, title of a, url of a, name of nthFeed, url of nthFeed, published date of a, read of a, starred of a, aAuthors, summary of a, html of a, contents of a}"
+    );
   });
 });
 
 describe("feedUrl scoping for read and mark", () => {
   it("skips other feeds when feedUrl is given", () => {
-    const guard = 'repeat with nthFeed in my feedsWithUrl(acct, "https://e.com/\\"x\\"")';
+    const guard = 'repeat with nthFeed in my feedsWithUrl(acct, {"https://e.com/\\"x\\""})';
     expect(scripts.readArticle("x", 'https://e.com/"x"')).toContain(guard);
     expect(scripts.markArticles(["x"], "read", 'https://e.com/"x"')).toContain(guard);
   });
@@ -454,7 +452,7 @@ describe("feedUrl scoping for read and mark", () => {
       scripts.readArticle("x", "u"),
       scripts.markArticles(["x"], "read", "u"),
     ]) {
-      expect(s).toContain("on feedsWithUrl(acct, wantedUrl)");
+      expect(s).toContain("on feedsWithUrl(acct, wantedUrls)");
       expect(s).toContain("(get properties of allFeeds of acct)");
       expect(s).not.toContain("allFeeds of acct\n");
     }
@@ -481,6 +479,8 @@ describe("generated AppleScript", () => {
       scripts.readArticle("x", "u"),
       scripts.markArticles(["x"], "read", "u"),
       scripts.searchArticles("q"),
+      scripts.searchArticles("q", 5, ["u", "v"]),
+      scripts.getCurrentArticle(),
     ];
     for (const s of all) {
       const stack: string[] = [];
@@ -659,15 +659,25 @@ describe("scripts.searchArticles", () => {
   });
 });
 
+describe("scripts.searchArticles feedUrls", () => {
+  it("searches only the given feeds", () => {
+    const s = scripts.searchArticles("q", 5, ["https://a.example", 'https://b.example/"x"']);
+    expect(s).toContain(
+      'repeat with nthFeed in my feedsWithUrl(acct, {"https://a.example", "https://b.example/\\"x\\""})'
+    );
+    expect(s).toContain("if wantedUrls contains {url of r} then");
+    expect(scripts.searchArticles("q")).toContain("repeat with nthFeed in allFeeds of acct");
+  });
+});
+
 describe("scripts.getCurrentArticle", () => {
   it("guards against `missing value` when no article is selected", () => {
     const s = scripts.getCurrentArticle();
-    expect(s).toContain("if a is missing value then");
-    expect(s).toContain('return "ERROR:No article selected"');
+    expect(s).toContain('if current article is missing value then return "ERROR:');
   });
 
   it("references `current article` of the application", () => {
     const s = scripts.getCurrentArticle();
-    expect(s).toContain("set a to current article");
+    expect(s).toContain("set a to properties of (current article)");
   });
 });

@@ -130,43 +130,9 @@ ${opts.publishedSince ? MAKE_DATE : ""}`;
 tell application "NetNewsWire"
   with timeout of 300 seconds
     repeat with acct in every account
-      repeat with nthFeed in ${feedUrl ? feedsWithUrl(feedUrl) : "allFeeds of acct"}
+      repeat with nthFeed in ${feedUrl ? feedsWithUrl([feedUrl]) : "allFeeds of acct"}
         try
-          set a to properties of (article id "${escapeForAppleScript(articleId)}" of nthFeed)
-          set aTitle to ""
-          try
-            set aTitle to title of a
-          end try
-          set aUrl to ""
-          try
-            set aUrl to url of a
-          end try
-          set aHtml to ""
-          try
-            set aHtml to html of a
-          end try
-          set aText to ""
-          try
-            set aText to contents of a
-          end try
-          set aSummary to ""
-          try
-            set aSummary to summary of a
-          end try
-          set aDate to ""
-          try
-            set aDate to published date of a as string
-          end try
-          set aRead to read of a
-          set aStarred to starred of a
-          set aFeed to name of nthFeed
-          set aAuthors to ""
-          try
-            repeat with auth in every author of (article id "${escapeForAppleScript(articleId)}" of nthFeed)
-              set aAuthors to aAuthors & name of auth & ", "
-            end repeat
-          end try
-          return "TITLE:" & aTitle & linefeed & "URL:" & aUrl & linefeed & "FEED:" & aFeed & linefeed & "DATE:" & aDate & linefeed & "READ:" & aRead & linefeed & "STARRED:" & aStarred & linefeed & "AUTHORS:" & aAuthors & linefeed & "SUMMARY:" & aSummary & linefeed & "HTML:" & aHtml & linefeed & "TEXT:" & aText
+${fullArticle(`article id "${escapeForAppleScript(articleId)}" of nthFeed`, "nthFeed")}
         on error errMsg number errNum
           -- Re-raise systemic errors so the caller sees them instead of
           -- a misleading "Article not found". Per-feed transient errors
@@ -184,7 +150,8 @@ tell application "NetNewsWire"
   end timeout
   return "ERROR:Article not found"
 end tell
-${feedUrl ? FEEDS_WITH_URL : ""}`,
+${feedUrl ? FEEDS_WITH_URL : ""}
+${JOIN_ROW}`,
 
   /**
    * Mark articles as read/unread or starred/unstarred.
@@ -228,7 +195,7 @@ tell application "NetNewsWire"
   set failedIds to {}
   with timeout of 300 seconds
     repeat with acct in every account
-      repeat with nthFeed in ${feedUrl ? feedsWithUrl(feedUrl) : "allFeeds of acct"}
+      repeat with nthFeed in ${feedUrl ? feedsWithUrl([feedUrl]) : "allFeeds of acct"}
         try
           set feedIds to id of every article of nthFeed
           considering case
@@ -430,7 +397,7 @@ end tell`;
    * in a NNW library. A feed without a match costs one Apple Event,
    * regardless of predicate count.
    */
-  searchArticles: (query: string, limit?: number) => {
+  searchArticles: (query: string, limit?: number, feedUrls?: string[]) => {
     const maxResults = limit ?? 20;
     return `
 tell application "NetNewsWire"
@@ -441,7 +408,7 @@ tell application "NetNewsWire"
   with timeout of 300 seconds
     repeat with acct in every account
       if matchCount ≥ maxResults then exit repeat
-      repeat with nthFeed in allFeeds of acct
+      repeat with nthFeed in ${feedUrls ? feedsWithUrl(feedUrls) : "allFeeds of acct"}
         if matchCount ≥ maxResults then exit repeat
         try
 ${articleRows(
@@ -470,6 +437,7 @@ ${articleRows(
   end timeout
   return output
 end tell
+${feedUrls ? FEEDS_WITH_URL : ""}
 ${JOIN_ROW}`;
   },
 
@@ -478,48 +446,32 @@ ${JOIN_ROW}`;
    */
   getCurrentArticle: () => `
 tell application "NetNewsWire"
-  set a to current article
-  if a is missing value then
-    return "ERROR:No article selected"
-  end if
-  set aTitle to ""
-  try
-    set aTitle to title of a
-  end try
-  set aUrl to ""
-  try
-    set aUrl to url of a
-  end try
-  set aHtml to ""
-  try
-    set aHtml to html of a
-  end try
-  set aText to ""
-  try
-    set aText to contents of a
-  end try
-  set aSummary to ""
-  try
-    set aSummary to summary of a
-  end try
-  set aDate to ""
-  try
-    set aDate to published date of a as string
-  end try
-  set aRead to read of a
-  set aStarred to starred of a
-  set aFeed to name of feed of a
-  return "TITLE:" & aTitle & linefeed & "URL:" & aUrl & linefeed & "FEED:" & aFeed & linefeed & "DATE:" & aDate & linefeed & "READ:" & aRead & linefeed & "STARRED:" & aStarred & linefeed & "SUMMARY:" & aSummary & linefeed & "HTML:" & aHtml & linefeed & "TEXT:" & aText
-end tell`,
+  if current article is missing value then return "ERROR:No article is selected in NetNewsWire"
+${fullArticle("current article", "feed of current article")}
+end tell
+${JOIN_ROW}`,
 } as const;
 
 function escapeForAppleScript(str: string): string {
   return str.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 }
 
-/** AppleScript list of the account's feeds with this URL (needs FEEDS_WITH_URL). */
-function feedsWithUrl(feedUrl: string): string {
-  return `my feedsWithUrl(acct, "${escapeForAppleScript(feedUrl)}")`;
+/** Returns one article, as FullArticle in parsers.ts expects it (needs JOIN_ROW). */
+function fullArticle(article: string, feed: string): string {
+  return `          set a to properties of (${article})
+          set aAuthors to ""
+          try
+            repeat with auth in every author of (${article})
+              set aAuthors to aAuthors & name of auth & ", "
+            end repeat
+          end try
+          return my joinRow({id of a, title of a, url of a, name of ${feed}, url of ${feed}, published date of a, read of a, starred of a, aAuthors, summary of a, html of a, contents of a})`;
+}
+
+/** AppleScript list of the account's feeds with these URLs (needs FEEDS_WITH_URL). */
+function feedsWithUrl(feedUrls: string[]): string {
+  const urls = feedUrls.map((url) => `"${escapeForAppleScript(url)}"`).join(", ");
+  return `my feedsWithUrl(acct, {${urls}})`;
 }
 
 /**
@@ -528,11 +480,11 @@ function feedsWithUrl(feedUrl: string): string {
  * case unless called inside `considering case`, which carries over.
  */
 const FEEDS_WITH_URL = `
-on feedsWithUrl(acct, wantedUrl)
+on feedsWithUrl(acct, wantedUrls)
   set matches to {}
   tell application "NetNewsWire"
     repeat with r in (get properties of allFeeds of acct)
-      if url of r is wantedUrl then set end of matches to feed id (id of r) of acct
+      if wantedUrls contains {url of r} then set end of matches to feed id (id of r) of acct
     end repeat
   end tell
   return matches
@@ -566,7 +518,7 @@ ${body}
   }
   return `
   repeat with acct in every account
-    repeat with nthFeed in ${scope.feedUrl ? feedsWithUrl(scope.feedUrl) : "allFeeds of acct"}
+    repeat with nthFeed in ${scope.feedUrl ? feedsWithUrl([scope.feedUrl]) : "allFeeds of acct"}
 ${body}
     end repeat
   end repeat`;

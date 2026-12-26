@@ -139,25 +139,16 @@ describe("parseArticles", () => {
 });
 
 describe("parseFullArticle", () => {
-  it("parses full article with all fields", () => {
-    const raw = [
-      "TITLE:My Article",
-      "URL:https://example.com/post",
-      "FEED:My Blog",
-      "DATE:March 1, 2026",
-      "READ:false",
-      "STARRED:true",
-      "AUTHORS:John, Jane, ",
-      "SUMMARY:A brief summary",
-      "HTML:<p>Hello world</p>",
-      "TEXT:Hello world",
-    ].join("\n");
+  const row = (html: string) =>
+    ["id-1", "My Article", "https://example.com/post", "My Blog", "https://example.com/feed", "March 1, 2026", "false", "true", "John, Jane, ", "A brief summary", html, "Hello world"].join("\x1f") + "\x1e\n";
 
-    const result = parseFullArticle(raw);
-    expect(result).toEqual({
+  it("parses every field", () => {
+    expect(parseFullArticle(row("<p>Hello world</p>"))).toEqual({
+      id: "id-1",
       title: "My Article",
       url: "https://example.com/post",
       feed: "My Blog",
+      feedUrl: "https://example.com/feed",
       datePublished: "March 1, 2026",
       read: false,
       starred: true,
@@ -168,26 +159,12 @@ describe("parseFullArticle", () => {
     });
   });
 
-  it("handles multiline HTML content", () => {
-    const raw = [
-      "TITLE:Post",
-      "URL:https://example.com",
-      "FEED:Blog",
-      "DATE:",
-      "READ:true",
-      "STARRED:false",
-      "AUTHORS:",
-      "SUMMARY:",
-      "HTML:<div>",
-      "  <p>Line 1</p>",
-      "  <p>Line 2</p>",
-      "</div>",
-      "TEXT:Line 1 Line 2",
-    ].join("\n");
-
-    const result = parseFullArticle(raw);
-    expect(result.html).toBe("<div>\n  <p>Line 1</p>\n  <p>Line 2</p>\n</div>");
-    expect(result.text).toBe("Line 1 Line 2");
+  it("does not let lines in the body replace other fields", () => {
+    const html = "<p>See\nURL: https://other.example\nDATE: x\nTEXT:</p>";
+    const result = parseFullArticle(row(html));
+    expect(result.html).toBe(html);
+    expect(result.url).toBe("https://example.com/post");
+    expect(result.text).toBe("Hello world");
   });
 
   it("handles missing fields gracefully", () => {

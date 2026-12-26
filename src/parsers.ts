@@ -1,6 +1,6 @@
 /**
  * Parsers for AppleScript output from NetNewsWire.
- * List output is records ending in RECORD_END with fields split by FIELD_SEP
+ * Output is records ending in RECORD_END with fields split by FIELD_SEP
  * (see JOIN_ROW in applescript/scripts.ts).
  */
 
@@ -109,9 +109,11 @@ function parseDateStamp(stamp?: string): Date | undefined {
 }
 
 export interface FullArticle {
+  id: string;
   title: string;
   url: string;
   feed: string;
+  feedUrl: string;
   datePublished: string;
   read: boolean;
   starred: boolean;
@@ -121,37 +123,21 @@ export interface FullArticle {
   text: string;
 }
 
+/** Parses fullArticle() in applescript/scripts.ts. */
 export function parseFullArticle(raw: string): FullArticle {
-  const fields: Record<string, string> = {};
-  let currentKey = "";
-  let currentValue = "";
-
-  for (const line of raw.split("\n")) {
-    const match = line.match(/^(TITLE|URL|FEED|DATE|READ|STARRED|AUTHORS|SUMMARY|HTML|TEXT):(.*)/);
-    if (match) {
-      if (currentKey) {
-        fields[currentKey] = currentValue;
-      }
-      currentKey = match[1]!;
-      currentValue = match[2]!;
-    } else if (currentKey) {
-      currentValue += "\n" + line;
-    }
-  }
-  if (currentKey) {
-    fields[currentKey] = currentValue;
-  }
-
+  const parts = raw.split(RECORD_END)[0]!.split(FIELD_SEP);
   return {
-    title: fields["TITLE"] ?? "",
-    url: fields["URL"] ?? "",
-    feed: fields["FEED"] ?? "",
-    datePublished: fields["DATE"] ?? "",
-    read: fields["READ"] === "true",
-    starred: fields["STARRED"] === "true",
-    authors: fields["AUTHORS"] ?? "",
-    summary: fields["SUMMARY"] ?? "",
-    html: fields["HTML"] ?? "",
-    text: fields["TEXT"] ?? "",
+    id: parts[0] ?? "",
+    title: parts[1] ?? "",
+    url: parts[2] ?? "",
+    feed: parts[3] ?? "",
+    feedUrl: parts[4] ?? "",
+    datePublished: parts[5] ?? "",
+    read: parts[6] === "true",
+    starred: parts[7] === "true",
+    authors: parts[8] ?? "",
+    summary: parts[9] ?? "",
+    html: parts[10] ?? "",
+    text: parts[11] ?? "",
   };
 }

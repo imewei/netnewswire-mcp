@@ -84,9 +84,9 @@ function registerTools(server: McpServer): void {
         .number()
         .int()
         .min(1)
-        .max(200)
+        .max(1000)
         .default(50)
-        .describe("Maximum number of articles to return (default 50)"),
+        .describe("Maximum number of articles to return (default 50). A long list uses a lot of context"),
     },
     { title: "Get articles", readOnlyHint: true },
     async ({ feedUrl, folderName, unreadOnly, starredOnly, publishedSince, limit }) => {
@@ -154,6 +154,23 @@ function registerTools(server: McpServer): void {
   );
 
   // ── mark_articles ───────────────────────────────────────────────
+  server.tool(
+    "get_current_article",
+    "Get the article that is open in NetNewsWire right now, with its full content, id and feedUrl. Use when the user says 'this article' or 'the one I am reading'.",
+    {},
+    { title: "Get current article", readOnlyHint: true },
+    async () => {
+      const raw = await runAppleScript(scripts.getCurrentArticle());
+      if (raw.startsWith("ERROR:")) {
+        return {
+          content: [{ type: "text", text: raw.substring(6) }],
+          isError: true,
+        };
+      }
+      return { content: [{ type: "text", text: JSON.stringify(parseFullArticle(raw)) }] };
+    }
+  );
+
   server.tool(
     "mark_articles",
     "Mark one or more articles as read, unread, starred, or unstarred. " +
@@ -296,7 +313,7 @@ function registerTools(server: McpServer): void {
   // ── search_articles ─────────────────────────────────────────────
   server.tool(
     "search_articles",
-    "Search articles by keyword in titles and body content across all feeds.",
+    "Search articles by keyword in titles and body content, across all feeds or only the given ones. Results are taken feed by feed until the limit, so they are not the newest or the best matches.",
     {
       query: z.string().describe("Search keyword or phrase"),
       limit: z
@@ -306,9 +323,14 @@ function registerTools(server: McpServer): void {
         .max(100)
         .default(20)
         .describe("Maximum results to return (default 20)"),
+      feedUrls: z
+        .array(z.string())
+        .min(1)
+        .optional()
+        .describe("Only search these feeds (feedUrl values). Faster, and other feeds cannot use up the limit"),
     },
     { title: "Search articles", readOnlyHint: true },
-    async ({ query, limit }) => {
+    async ({ query, limit, feedUrls }) => {
       // Search across large libraries can take longer than the default 60s
       // subprocess timeout, even with the whose-clause filter pushdown. The
       // AppleScript itself wraps the iteration in `with timeout of 300 seconds`
@@ -317,7 +339,7 @@ function registerTools(server: McpServer): void {
       // error handling can fire and the caller sees the same misleading
       // "Command failed: osascript -e <script>" shape as the original bug (#6).
       const raw = await runAppleScript(
-        scripts.searchArticles(query, limit),
+        scripts.searchArticles(query, limit, feedUrls),
         { timeoutMs: 300_000 }
       );
       const articles = parseArticles(raw);

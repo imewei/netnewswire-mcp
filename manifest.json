@@ -34,6 +34,10 @@
       "description": "Get the full content of a specific article by ID."
     },
     {
+      "name": "get_current_article",
+      "description": "Get the article that is open in NetNewsWire."
+    },
+    {
       "name": "mark_articles",
       "description": "Mark articles as read/unread or starred/unstarred."
     },
@@ -47,7 +51,7 @@
     },
     {
       "name": "search_articles",
-      "description": "Search articles by keyword across all feeds."
+      "description": "Search articles by keyword across all feeds or chosen ones."
     }
   ],
   "keywords": ["netnewswire", "rss", "feeds", "news", "applescript", "macos"],

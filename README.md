@@ -77,6 +77,7 @@ Remove it before step 2, using whichever of these applies:
 | `list_feeds` | | List accounts, folders and feeds |
 | `get_articles` | | List articles, filtered by date, read state, star, feed or folder |
 | `read_article` | | Get one article's full content |
+| `get_current_article` | | Get the article you have open in NetNewsWire |
 | `search_articles` | | Find articles containing a keyword or phrase |
 | `mark_articles` | ✓ | Mark articles read, unread, starred or unstarred |
 | `mark_all_read` | ✓ | Mark everything unread in one feed or folder as read |
@@ -99,7 +100,7 @@ Returns accounts as `{name, active, feeds, folders}`. Each feed is `{name, url, 
 | `unreadOnly` | boolean | `false` | Can be combined with `starredOnly` |
 | `starredOnly` | boolean | `false` | |
 | `publishedSince` | string | | Only articles published at or after this ISO 8601 date or date-time, e.g. `2026-12-24` (local midnight) or `2026-12-24T18:00:00Z` |
-| `limit` | integer | `50` | 1–200 |
+| `limit` | integer | `50` | 1–1000 |
 
 Returns `{id, title, url, read, starred, datePublished, feed, feedUrl, dateArrived, summary}` per article. `dateArrived` is when NetNewsWire first saw the article, in ISO 8601. `summary` is omitted when the article has none.
 
@@ -117,7 +118,11 @@ An article can arrive days after its published date, so `publishedSince` can mis
 | `articleId` | string | required | `id` from `get_articles` or `search_articles` |
 | `feedUrl` | string | | The article's `feedUrl` |
 
-Returns `{title, url, feed, datePublished, read, starred, authors, summary, html, text}`. `text` is empty for RSS feeds, whose body is in `html`. Reading an article does not mark it as read.
+Returns `{id, title, url, feed, feedUrl, datePublished, read, starred, authors, summary, html, text}`. `text` is empty for RSS feeds, whose body is in `html`. Reading an article does not mark it as read.
+
+### `get_current_article`
+
+Takes no parameters. Returns the same fields as `read_article`, or an error if no article is selected.
 
 ### `search_articles`
 
@@ -125,6 +130,7 @@ Returns `{title, url, feed, datePublished, read, starred, authors, summary, html
 |-----------|------|---------|-------|
 | `query` | string | required | Matched as one phrase in the title, body and summary |
 | `limit` | integer | `20` | 1–100 |
+| `feedUrls` | string[] | all feeds | Only search these feeds. Faster, and matches in other feeds cannot use up `limit` |
 
 Returns the same fields as `get_articles`, without `summary`, in the same feed-by-feed order.
 
