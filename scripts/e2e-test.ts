@@ -182,13 +182,26 @@ async function run() {
     const many = await callTool("get_articles", { limit: 200, unreadOnly: true });
     assert(!many.isError, "get_articles (200 unread) succeeds", many.text);
     const keys = (parseJson(many.text) ?? []).map((a: { id: string; feedUrl: string }) => `${a.feedUrl} ${a.id}`);
-    assert(new Set(keys).size === keys.length, "No article is returned twice");
+    // Each active account that has the feed may return its own copy.
+    const copies = (list: string[]) => list.reduce((n, x) => n.set(x, (n.get(x) ?? 0) + 1), new Map<string, number>());
+    type Feeds = { feeds: { url: string }[] };
+    const accountsPerFeed = copies(
+      accounts.filter((a: { active: boolean }) => a.active).flatMap((a: Feeds & { folders: Feeds[] }) =>
+        [...new Set([a, ...a.folders].flatMap((f) => f.feeds.map((feed) => feed.url)))])
+    );
+    assert(
+      [...copies(keys)].every(([key, n]) => n <= (accountsPerFeed.get(key.split(" ")[0]!) ?? 0)),
+      "No article is returned twice"
+    );
 
-    const since = await callTool("get_articles", { limit: 50, publishedSince: "2000-01-01", feedUrl: parseJson(recent.text)?.[0]?.feedUrl });
-    assert(!since.isError && parseJson(since.text)?.length > 0, "get_articles (publishedSince) succeeds", since.text);
+    const first = parseJson(recent.text)?.[0];
+    if (first) {
+      const since = await callTool("get_articles", { limit: 50, publishedSince: "1970-01-01", feedUrl: first.feedUrl });
+      assert(!since.isError && parseJson(since.text)?.length > 0, "get_articles (publishedSince) succeeds", since.text);
+    }
 
     // Only calls that cannot match an article: this script must stay read-only.
-    const unknown = await callTool("mark_all_read", { feedUrl: "https://example.invalid/no-such-feed" });
+    const unknown = await callTool("mark_all_read", { feedUrl: "https://example.invalid/no-such-feed", arrivedUntil: "2000-01-01" });
     assert(unknown.isError && unknown.text.includes("No matching feed"), "mark_all_read reports an unknown feed", unknown.text);
 
     const articles = [...(parseJson(recent.text) ?? []), ...(parseJson(unread.text) ?? []).slice(0, 3)];

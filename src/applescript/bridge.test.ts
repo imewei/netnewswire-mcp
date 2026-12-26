@@ -43,6 +43,11 @@ describe("runAppleScript", () => {
     await expect(runAppleScript(script, { timeoutMs: 100 })).rejects.toThrow("timed out after 0.1s");
   });
 
+  it("removes only the newline that osascript adds", async () => {
+    fakeOsascript(`printf ' id\\n\\n'`);
+    expect(await runAppleScript("BODY")).toBe(" id\n");
+  });
+
   it("checks that the app is running before the script, in one process", async () => {
     fakeOsascript(`printf '%s\\n' "$2"`);
     const sent = await runAppleScript("BODY");

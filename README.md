@@ -72,6 +72,8 @@ Remove it before step 2, using whichever of these applies:
 
 ## Tools
 
+The tools leave out accounts that are switched off in NetNewsWire, except `list_feeds` and `get_current_article`.
+
 | Tool | Changes data | Description |
 |------|:---:|-------------|
 | `list_feeds` | | List accounts, folders and feeds |
@@ -102,7 +104,7 @@ Returns accounts as `{name, active, feeds, folders}`. Each feed is `{name, url, 
 | `publishedSince` | string | | Only articles published at or after this ISO 8601 date or date-time, e.g. `2026-12-24` (local midnight) or `2026-12-24T18:00:00Z` |
 | `limit` | integer | `50` | 1–1000 |
 
-Returns `{id, title, url, read, starred, datePublished, feed, feedUrl, dateArrived, summary}` per article. `dateArrived` is when NetNewsWire first saw the article, in ISO 8601. `summary` is omitted when the article has none.
+Returns `{id, title, url, read, starred, datePublished, feed, feedUrl, dateArrived, summary}` per article. `dateArrived` is when NetNewsWire first saw the article, in ISO 8601. `summary` is omitted when the article has none. If exactly `limit` articles come back, there may be more.
 
 Which articles you get depends on `publishedSince`:
 
@@ -122,17 +124,17 @@ Returns `{id, title, url, feed, feedUrl, datePublished, read, starred, authors, 
 
 ### `get_current_article`
 
-Takes no parameters. Returns the same fields as `read_article`, or an error if no article is selected.
+Takes no parameters. Returns the same fields as `read_article`, or an error unless exactly one article is selected.
 
 ### `search_articles`
 
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
-| `query` | string | required | Matched as one phrase in the title, body and summary |
+| `query` | string | required | Matched as one phrase in the title, body and summary, ignoring case. The body is matched as HTML source, so a phrase split by a tag is missed |
 | `limit` | integer | `20` | 1–100 |
 | `feedUrls` | string[] | all feeds | Only search these feeds. Faster, and matches in other feeds cannot use up `limit` |
 
-Returns the same fields as `get_articles`, without `summary`, in the same feed-by-feed order.
+Returns the same fields as `get_articles`, without `summary`, in the same feed-by-feed order. Feeds that cannot be read are skipped; the reply says so only when nothing was found.
 
 ### `mark_articles`
 
@@ -142,7 +144,7 @@ Returns the same fields as `get_articles`, without `summary`, in the same feed-b
 | `action` | string | required | `read`, `unread`, `starred` or `unstarred` |
 | `feedUrl` | string | | Use when all IDs are from one feed. Without it, an ID that several feeds share is marked in all of them |
 
-Reports how many articles were marked and how many IDs were not found.
+Reports how many IDs were marked, how many were not found, and how many feeds could not be read. An ID marked in several feeds counts once, and the reply says so if one of those feeds refused.
 
 ### `mark_all_read`
 
@@ -150,24 +152,26 @@ Reports how many articles were marked and how many IDs were not found.
 |-----------|------|---------|-------|
 | `feedUrl` | string | | Give either this or `folderName`, not both |
 | `folderName` | string | | |
-| `arrivedUntil` | string | everything | Only articles that arrived at or before this ISO 8601 date or date-time. A bare date means the start of that day |
+| `arrivedUntil` | string | everything | Only articles that arrived at or before this ISO 8601 date or date-time, to the whole second. A bare date means the start of that day |
 
-Marks articles you may never have seen, and there is no undo. To mark only articles from a list, use `mark_articles`. To mark a whole feed after scanning it, pass the latest `dateArrived` from the scan as `arrivedUntil`, so anything that arrived afterwards stays unread.
+Marks articles you may never have seen, and there is no undo. If several accounts have that feed or folder, all of them are marked. To mark only articles from a list, use `mark_articles`. To mark a whole feed after scanning it, pass the latest `dateArrived` from the scan as `arrivedUntil`, so anything that arrived afterwards stays unread.
 
-Both names must match exactly, including upper and lower case. The other tools ignore case in feed URLs and folder names.
+Both names must match exactly, including upper and lower case. `mark_articles` and `read_article` also need the exact `feedUrl`. The other tools ignore case in feed URLs and folder names, except that `subscribe` treats feed URLs that differ in case as different feeds.
 
-It cannot mark the whole library at once. With a very large backlog it stops after 4 minutes and says so; repeat the call to continue.
+It cannot mark the whole library at once. With a very large backlog it stops after a little over 3 minutes and says so; repeat the call to continue.
 
 ### `subscribe`
 
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
 | `feedUrl` | string | required | Feed URL |
-| `folderName` | string | | An existing folder. Without it, the feed goes into the first account |
+| `folderName` | string | | An existing folder. Without it, the feed goes into the first active account |
+
+Replies with the feed's URL and account. If that account already has the feed, nothing is added or moved.
 
 ### Why pass `feedUrl`?
 
-Article IDs are only unique within a feed, so `feedUrl` makes sure the right article is used. It is also faster: without it, `mark_articles` checks every feed, and `read_article` may have to.
+Article IDs are only unique within a feed, so `feedUrl` makes sure the right article is used. If two accounts have the same feed, `read_article` returns the first copy and the marking tools change both. It is also faster: without it, `mark_articles` checks every feed, and `read_article` may have to.
 
 ## Example Workflow
 
@@ -175,7 +179,7 @@ Article IDs are only unique within a feed, so `feedUrl` makes sure the right art
 
 > "Get my unread articles from the last day and summarize the most interesting ones. Star the ones I should read in full, and mark the rest as read."
 
-Claude does this with `get_articles`, then `mark_articles` using the returned IDs, so only articles it has seen are marked.
+Claude does this with `get_articles`, then `mark_articles` with the returned IDs, one call per `feedUrl`, so that no other feed's article with the same ID is marked.
 
 **Clear a backlog:**
 
@@ -183,7 +187,9 @@ Claude does this with `get_articles`, then `mark_articles` using the returned ID
 
 **Topic research:**
 
-> "Search my feeds for articles about 'AI agents' and summarize what's been published recently."
+> "Search my News folder's feeds for articles about 'AI agents' and summarize them."
+
+Search has no date filter. For recent articles only, ask for the articles since a date instead.
 
 **Feed management:**
 
@@ -198,8 +204,12 @@ Claude does this with `get_articles`, then `mark_articles` using the returned ID
 | `AppleScript timed out after …s` or `(-1712)` | Narrow the request with `feedUrl` or `folderName`, or a smaller `limit` |
 | `Article not found` | The article may be gone, or `feedUrl` does not match. Fetch the list again |
 | `Folder not found` | `subscribe` needs an existing folder. Check the name with `list_feeds` |
+| `No matching feed or folder found` | The name or URL is wrong, the folder is empty, or its account is switched off. Check with `list_feeds` |
+| `NetNewsWire could not subscribe` | The URL is unreachable, is not a feed, or leads to a feed you already have |
 
 ## Development
+
+The tests need Node.js 20.19 or 22.12 or newer. The server itself runs on 18.
 
 ```bash
 npm run dev    # Watch mode — recompiles on changes

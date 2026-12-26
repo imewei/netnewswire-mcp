@@ -22,6 +22,27 @@ const isoDate = z
     );
   }, "Not a valid date");
 
+/** A name, URL or ID. Empty is an error: it must not mean "no filter". */
+const nonEmpty = z.string().min(1);
+
+/**
+ * Run a script for one tool call. Throws on an "ERROR:" reply; the SDK turns
+ * that into an `isError` result.
+ *
+ * 300 s matches `with timeout of 300 seconds` in the scripts. With less, Node
+ * would kill osascript before a script can report its own timeout (#6).
+ */
+async function run(script: string, signal: AbortSignal): Promise<string> {
+  const raw = await runAppleScript(script, { timeoutMs: 300_000, signal });
+  if (raw.startsWith("ERROR:")) throw new Error(raw.substring("ERROR:".length));
+  return raw;
+}
+
+/** " 2 feed(s) could not be read.", or nothing for 0. */
+function note(count: number, what: string): string {
+  return count > 0 ? ` ${count} ${what}.` : "";
+}
+
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "NetNewsWire",
@@ -32,65 +53,66 @@ export function createServer(): McpServer {
   return server;
 }
 
+/** Schemas are strict: a misspelt filter must be an error, not "no filter". */
 function registerTools(server: McpServer): void {
   // ── list_feeds ──────────────────────────────────────────────────
-  server.tool(
+  server.registerTool(
     "list_feeds",
-    "List all subscribed feeds and folders in NetNewsWire, optionally filtered by account name.",
     {
-      account: z
-        .string()
-        .optional()
-        .describe("Filter by account name (e.g. 'On My Mac', 'Feedbin')"),
+      description: "List all subscribed feeds and folders in NetNewsWire, optionally filtered by account name.",
+      inputSchema: z.strictObject({
+        account: nonEmpty
+          .optional()
+          .describe("Filter by account name (e.g. 'On My Mac', 'Feedbin')"),
+      }),
+      annotations: { title: "List feeds", readOnlyHint: true, destructiveHint: false },
     },
-    { title: "List feeds", readOnlyHint: true },
-    async ({ account }) => {
-      const raw = await runAppleScript(
-        scripts.listFeeds(account),
-        { timeoutMs: 300_000 }
-      );
-      const result = parseListFeeds(raw);
+    async ({ account }, { signal }) => {
+      const result = parseListFeeds(await run(scripts.listFeeds(account), signal));
+      if (account && !result.length) {
+        throw new Error(`No account is named "${account}". list_feeds without account shows them all.`);
+      }
       return { content: [{ type: "text", text: JSON.stringify(result) }] };
     }
   );
 
   // ── get_articles ────────────────────────────────────────────────
-  server.tool(
+  server.registerTool(
     "get_articles",
-    "Fetch articles from NetNewsWire. Returns article metadata (ID, title, URL, date, read/starred status, feed name and feedUrl, arrival date). Use read_article to get full content. Without publishedSince, results are taken feed by feed until the limit; with it, they are the newest across all matching feeds.",
     {
-      feedUrl: z
-        .string()
-        .optional()
-        .describe("Filter by feed URL"),
-      folderName: z
-        .string()
-        .optional()
-        .describe("Filter by folder name"),
-      unreadOnly: z
-        .boolean()
-        .default(false)
-        .describe("Only return unread articles"),
-      starredOnly: z
-        .boolean()
-        .default(false)
-        .describe("Only return starred articles"),
-      publishedSince: isoDate
-        .optional()
-        .describe(
-          "Only articles published at or after this ISO 8601 date or date-time, newest first across all matching feeds. A bare date means local midnight. Articles without a published date use their modified date, then their arrival date"
-        ),
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(1000)
-        .default(50)
-        .describe("Maximum number of articles to return (default 50). A long list uses a lot of context"),
+      description: "Fetch articles from NetNewsWire. Returns article metadata (ID, title, URL, date, read/starred status, feed name and feedUrl, arrival date). Use read_article to get full content. Without publishedSince, results are taken feed by feed until the limit; with it, they are the newest across all matching feeds.",
+      inputSchema: z.strictObject({
+        feedUrl: nonEmpty
+          .optional()
+          .describe("Filter by feed URL. Takes precedence over folderName"),
+        folderName: nonEmpty
+          .optional()
+          .describe("Filter by folder name"),
+        unreadOnly: z
+          .boolean()
+          .default(false)
+          .describe("Only return unread articles"),
+        starredOnly: z
+          .boolean()
+          .default(false)
+          .describe("Only return starred articles"),
+        publishedSince: isoDate
+          .optional()
+          .describe(
+            "Only articles published at or after this ISO 8601 date or date-time, newest first across all matching feeds. A bare date means local midnight. Articles without a published date use their modified date, then their arrival date"
+          ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .default(50)
+          .describe("Maximum number of articles to return (default 50). If exactly this many come back, there may be more. A long list uses a lot of context"),
+      }),
+      annotations: { title: "Get articles", readOnlyHint: true, destructiveHint: false },
     },
-    { title: "Get articles", readOnlyHint: true },
-    async ({ feedUrl, folderName, unreadOnly, starredOnly, publishedSince, limit }) => {
-      const raw = await runAppleScript(
+    async ({ feedUrl, folderName, unreadOnly, starredOnly, publishedSince, limit }, { signal }) => {
+      const raw = await run(
         scripts.getArticles({
           feedUrl,
           folderName,
@@ -99,7 +121,7 @@ function registerTools(server: McpServer): void {
           publishedSince: publishedSince ? toDate(publishedSince) : undefined,
           limit,
         }),
-        { timeoutMs: 300_000 }
+        signal
       );
       const articles = publishedSince
         ? parseArticles(raw, true).slice(0, limit)
@@ -118,152 +140,133 @@ function registerTools(server: McpServer): void {
   );
 
   // ── read_article ────────────────────────────────────────────────
-  server.tool(
+  server.registerTool(
     "read_article",
-    "Get the full content of a specific article by its ID. Returns title, HTML content, plain text, summary, and metadata.",
     {
-      articleId: z.string().describe("The article ID to read"),
-      feedUrl: z
-        .string()
-        .optional()
-        .describe(
-          "The article's feedUrl, as returned by get_articles or search_articles. Much faster on large libraries, and article IDs are only unique within a feed"
-        ),
+      description: "Get the full content of a specific article by its ID. Returns title, HTML content, plain text, summary, and metadata.",
+      inputSchema: z.strictObject({
+        articleId: nonEmpty.describe("The article ID to read"),
+        feedUrl: nonEmpty
+          .optional()
+          .describe(
+            "The article's feedUrl, exactly as returned by get_articles or search_articles. Much faster on large libraries, and article IDs are only unique within a feed"
+          ),
+      }),
+      annotations: { title: "Read article", readOnlyHint: true, destructiveHint: false },
     },
-    { title: "Read article", readOnlyHint: true },
-    async ({ articleId, feedUrl }) => {
-      // Cold-cache or missing-ID lookups walk every feed in every
-      // account, which can exceed the bridge's default 60s subprocess
-      // timeout on large libraries. The AppleScript itself caps
-      // individual Apple Events at 300s via `with timeout`, so the
-      // subprocess budget must match — otherwise Node kills osascript
-      // before the AppleScript-side -1712 re-raise can take effect.
-      const raw = await runAppleScript(
-        scripts.readArticle(articleId, feedUrl),
-        { timeoutMs: 300_000 }
-      );
-      if (raw.startsWith("ERROR:")) {
-        return {
-          content: [{ type: "text", text: raw.substring(6) }],
-          isError: true,
-        };
-      }
-      const article = parseFullArticle(raw);
+    async ({ articleId, feedUrl }, { signal }) => {
+      const article = parseFullArticle(await run(scripts.readArticle(articleId, feedUrl), signal));
+      return { content: [{ type: "text", text: JSON.stringify(article) }] };
+    }
+  );
+
+  // ── get_current_article ──────────────────────────────────────────
+  server.registerTool(
+    "get_current_article",
+    {
+      description: "Get the article that is open in NetNewsWire right now, with its full content, id and feedUrl: the one a user means by 'this article' or 'the one I am reading'.",
+      inputSchema: z.strictObject({}),
+      annotations: { title: "Get current article", readOnlyHint: true, destructiveHint: false },
+    },
+    async (_args, { signal }) => {
+      const article = parseFullArticle(await run(scripts.getCurrentArticle(), signal));
       return { content: [{ type: "text", text: JSON.stringify(article) }] };
     }
   );
 
   // ── mark_articles ───────────────────────────────────────────────
-  server.tool(
-    "get_current_article",
-    "Get the article that is open in NetNewsWire right now, with its full content, id and feedUrl. Use when the user says 'this article' or 'the one I am reading'.",
-    {},
-    { title: "Get current article", readOnlyHint: true },
-    async () => {
-      const raw = await runAppleScript(scripts.getCurrentArticle());
-      if (raw.startsWith("ERROR:")) {
-        return {
-          content: [{ type: "text", text: raw.substring(6) }],
-          isError: true,
-        };
-      }
-      return { content: [{ type: "text", text: JSON.stringify(parseFullArticle(raw)) }] };
-    }
-  );
-
-  server.tool(
+  server.registerTool(
     "mark_articles",
-    "Mark one or more articles as read, unread, starred, or unstarred. " +
-      "Prefer batching IDs into a single call (e.g. 50–200 per call) over many " +
-      "single-article calls — each call still has to scan feeds, so one batched " +
-      "call is dramatically cheaper than many sequential ones.",
     {
-      articleIds: z
-        .array(z.string())
-        .min(1)
-        .max(200)
-        .describe(
-          "Array of article IDs to update (max 200 per call; for larger sets, split into multiple calls)"
-        ),
-      action: z
-        .enum(["read", "unread", "starred", "unstarred"])
-        .describe("Action to perform"),
-      feedUrl: z
-        .string()
-        .optional()
-        .describe(
-          "Only touch this feed (the feedUrl returned by get_articles or search_articles). Use when all IDs are from one feed: much faster, and article IDs are only unique within a feed. Without it, an ID that several feeds share is marked in all of them"
-        ),
+      description:
+        "Mark one or more articles as read, unread, starred, or unstarred. " +
+          "Prefer batching IDs into a single call (e.g. 50–200 per call) over many " +
+          "single-article calls — each call still has to scan feeds, so one batched " +
+          "call is dramatically cheaper than many sequential ones.",
+      inputSchema: z.strictObject({
+        articleIds: z
+          .array(nonEmpty)
+          .min(1)
+          .max(200)
+          .describe(
+            "Array of article IDs to update (max 200 per call; for larger sets, split into multiple calls)"
+          ),
+        action: z
+          .enum(["read", "unread", "starred", "unstarred"])
+          .describe("Action to perform"),
+        feedUrl: nonEmpty
+          .optional()
+          .describe(
+            "Only touch this feed (the feedUrl exactly as returned by get_articles or search_articles). Use when all IDs are from one feed: much faster, and article IDs are only unique within a feed. Without it, an ID that several feeds share is marked in all of them"
+          ),
+      }),
+      annotations: { title: "Mark articles", readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     },
-    { title: "Mark articles", readOnlyHint: false, destructiveHint: false, idempotentHint: true },
-    async ({ articleIds, action, feedUrl }) => {
-      // Write operations on large libraries can take longer than the default
-      // 60s subprocess timeout. The AppleScript itself caps individual Apple
-      // Events at 300s via `with timeout`, so match that here.
-      const raw = await runAppleScript(
-        scripts.markArticles(articleIds, action, feedUrl),
-        { timeoutMs: 300_000 }
-      );
-      const [count, failed] = raw.substring("MARKED:".length).split("/").map(Number);
-      const missing = new Set(articleIds).size - count! - failed!;
+    async ({ articleIds, action, feedUrl }, { signal }) => {
+      const ids = [...new Set(articleIds)];
+      const raw = await run(scripts.markArticles(ids, action, feedUrl), signal);
+      const [count, failed, skipped, feeds, partial] = raw.substring("MARKED:".length).split("/").map(Number);
+      const missing = ids.length - count! - failed!;
       return {
         content: [
           {
             type: "text",
-            text: `Marked ${count} article(s) as ${action}.${failed ? ` ${failed} could not be marked.` : ""}${missing > 0 ? ` ${missing} ID(s) not found.` : ""}`,
+            text:
+              `Marked ${count} article(s) as ${action}.` +
+              note(failed!, "could not be marked") +
+              note(partial!, "of these could not be marked in every feed that has them") +
+              note(missing, "ID(s) not found") +
+              note(skipped!, "feed(s) could not be read") +
+              (feedUrl && feeds === 0
+                ? " No feed has this feedUrl; list_feeds shows the current ones."
+                : ""),
           },
         ],
-        isError: failed! > 0,
+        // Without feedUrl, an unreadable feed matters only if an ID is still missing.
+        isError: failed! > 0 || partial! > 0 || (skipped! > 0 && (missing > 0 || feedUrl !== undefined)),
       };
     }
   );
 
   // ── mark_all_read ───────────────────────────────────────────────
-  server.tool(
+  server.registerTool(
     "mark_all_read",
-    "Mark every unread article in one feed or one folder as read, including articles that were never listed. To mark only specific articles, use mark_articles.",
     {
-      feedUrl: z
-        .string()
-        .min(1)
-        .optional()
-        .describe("Feed to mark, exactly as listed (case-sensitive). Give either feedUrl or folderName, not both"),
-      folderName: z
-        .string()
-        .min(1)
-        .optional()
-        .describe("Folder to mark, exactly as listed (case-sensitive). Give either feedUrl or folderName, not both"),
-      arrivedUntil: isoDate
-        .optional()
-        .describe(
-          "Only articles that arrived at or before this ISO 8601 date or date-time. Pass the latest dateArrived from a scan to leave articles that arrived afterwards unread. A bare date means the start of that day. Defaults to everything"
-        ),
+      description: "Mark every unread article in one feed or one folder as read, including articles that were never listed. If several accounts have that feed or folder, all of them are marked. To mark only specific articles, use mark_articles.",
+      inputSchema: z.strictObject({
+        feedUrl: nonEmpty
+          .optional()
+          .describe("Feed to mark, exactly as listed (case-sensitive). Give either feedUrl or folderName, not both"),
+        folderName: nonEmpty
+          .optional()
+          .describe("Folder to mark, exactly as listed (case-sensitive). Give either feedUrl or folderName, not both"),
+        arrivedUntil: isoDate
+          .optional()
+          .describe(
+            "Only articles that arrived at or before this ISO 8601 date or date-time, to the whole second. Pass the latest dateArrived from a scan to leave articles that arrived afterwards unread. A bare date means the start of that day. Defaults to everything"
+          ),
+      }),
+      annotations: { title: "Mark all as read", readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
-    { title: "Mark all as read", readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    async ({ feedUrl, folderName, arrivedUntil }) => {
+    async ({ feedUrl, folderName, arrivedUntil }, { signal }) => {
       if (!feedUrl === !folderName) {
         return {
           content: [{ type: "text", text: "Give either feedUrl or folderName, not both." }],
           isError: true,
         };
       }
-      const raw = await runAppleScript(
+      const raw = await run(
         scripts.markAllRead({
           feedUrl,
           folderName,
           arrivedUntil: arrivedUntil ? toDate(arrivedUntil) : undefined,
         }),
-        { timeoutMs: 300_000 }
+        signal
       );
-      if (raw.startsWith("ERROR:")) {
-        return {
-          content: [{ type: "text", text: raw.substring(6) }],
-          isError: true,
-        };
-      }
-      const [marked, failed, outOfTime] = raw.substring("MARKED:".length).split("/");
+      const [marked, failed, outOfTime, skipped] = raw.substring("MARKED:".length).split("/");
       const problems =
-        (failed !== "0" ? ` ${failed} could not be marked.` : "") +
+        note(Number(failed), "could not be marked") +
+        note(Number(skipped), "feed(s) could not be read") +
         (outOfTime === "true"
           ? " Stopped early to avoid a timeout and more may be unread: repeat the call to continue."
           : "");
@@ -280,30 +283,29 @@ function registerTools(server: McpServer): void {
   );
 
   // ── subscribe ───────────────────────────────────────────────────
-  server.tool(
+  server.registerTool(
     "subscribe",
-    "Subscribe to a new RSS/Atom feed in NetNewsWire.",
     {
-      feedUrl: z.string().url().describe("The feed URL to subscribe to"),
-      folderName: z
-        .string()
-        .optional()
-        .describe("Folder to add the feed to (optional)"),
+      description: "Subscribe to a new RSS/Atom feed in NetNewsWire.",
+      inputSchema: z.strictObject({
+        feedUrl: z.string().url().describe("The feed URL to subscribe to"),
+        folderName: nonEmpty
+          .optional()
+          .describe("Existing folder to add the feed to. Without it, the feed goes into the first active account"),
+      }),
+      annotations: { title: "Subscribe to feed", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    { title: "Subscribe to feed", readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    async ({ feedUrl, folderName }) => {
-      const raw = await runAppleScript(scripts.subscribe(feedUrl, folderName));
-      if (raw.startsWith("ERROR:")) {
-        return {
-          content: [{ type: "text", text: raw.substring(6) }],
-          isError: true,
-        };
-      }
+    async ({ feedUrl, folderName }, { signal }) => {
+      const raw = await run(scripts.subscribe(feedUrl, folderName), signal);
+      const existing = raw.startsWith("EXISTS:");
+      const [newUrl, account] = raw.substring("OK:".length).split("\n");
       return {
         content: [
           {
             type: "text",
-            text: `Subscribed to ${feedUrl}${folderName ? ` in folder "${folderName}"` : ""}.`,
+            text: existing
+              ? `Already subscribed to ${feedUrl} in account "${raw.substring("EXISTS:".length)}". Nothing was added or moved.`
+              : `Subscribed to ${newUrl} in ${folderName ? `folder "${folderName}" of ` : ""}account "${account}".`,
           },
         ],
       };
@@ -311,37 +313,30 @@ function registerTools(server: McpServer): void {
   );
 
   // ── search_articles ─────────────────────────────────────────────
-  server.tool(
+  server.registerTool(
     "search_articles",
-    "Search articles by keyword in titles and body content, across all feeds or only the given ones. Results are taken feed by feed until the limit, so they are not the newest or the best matches.",
     {
-      query: z.string().describe("Search keyword or phrase"),
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(100)
-        .default(20)
-        .describe("Maximum results to return (default 20)"),
-      feedUrls: z
-        .array(z.string())
-        .min(1)
-        .optional()
-        .describe("Only search these feeds (feedUrl values). Faster, and other feeds cannot use up the limit"),
+      description: "Search articles by keyword in titles and body content, across all feeds or only the given ones. Results are taken feed by feed until the limit, so they are not the newest or the best matches. Body matching is on the HTML source, so a phrase split by a tag is missed. Feeds that cannot be read are skipped.",
+      inputSchema: z.strictObject({
+        query: nonEmpty.describe("Search keyword or phrase"),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .default(20)
+          .describe("Maximum results to return (default 20)"),
+        feedUrls: z
+          .array(nonEmpty)
+          .min(1)
+          .optional()
+          .describe("Only search these feeds (feedUrl values). Faster, and other feeds cannot use up the limit"),
+      }),
+      annotations: { title: "Search articles", readOnlyHint: true, destructiveHint: false },
     },
-    { title: "Search articles", readOnlyHint: true },
-    async ({ query, limit, feedUrls }) => {
-      // Search across large libraries can take longer than the default 60s
-      // subprocess timeout, even with the whose-clause filter pushdown. The
-      // AppleScript itself wraps the iteration in `with timeout of 300 seconds`
-      // and re-raises -1712 as an actionable error; the subprocess cap must
-      // be ≥ that, otherwise Node kills osascript before the AppleScript-side
-      // error handling can fire and the caller sees the same misleading
-      // "Command failed: osascript -e <script>" shape as the original bug (#6).
-      const raw = await runAppleScript(
-        scripts.searchArticles(query, limit, feedUrls),
-        { timeoutMs: 300_000 }
-      );
+    async ({ query, limit, feedUrls }, { signal }) => {
+      const raw = await run(scripts.searchArticles(query, limit, feedUrls), signal);
+      const skipped = Number(raw.match(/SKIPPED:(\d+)$/)?.[1] ?? 0);
       const articles = parseArticles(raw);
       return {
         content: [
@@ -349,7 +344,7 @@ function registerTools(server: McpServer): void {
             type: "text",
             text: articles.length
               ? JSON.stringify(articles)
-              : `No articles found matching "${query}".`,
+              : `No articles found matching "${query}".${note(skipped, "feed(s) could not be read")}`,
           },
         ],
       };

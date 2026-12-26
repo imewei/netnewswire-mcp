@@ -125,7 +125,8 @@ export interface FullArticle {
 
 /** Parses fullArticle() in applescript/scripts.ts. */
 export function parseFullArticle(raw: string): FullArticle {
-  const parts = raw.split(RECORD_END)[0]!.split(FIELD_SEP);
+  // The prefix tells an article whose ID starts with "ERROR:" from an error.
+  const parts = raw.split(RECORD_END)[0]!.substring("ARTICLE:".length).split(FIELD_SEP);
   return {
     id: parts[0] ?? "",
     title: parts[1] ?? "",

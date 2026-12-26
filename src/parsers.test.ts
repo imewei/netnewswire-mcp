@@ -140,7 +140,7 @@ describe("parseArticles", () => {
 
 describe("parseFullArticle", () => {
   const row = (html: string) =>
-    ["id-1", "My Article", "https://example.com/post", "My Blog", "https://example.com/feed", "March 1, 2026", "false", "true", "John, Jane, ", "A brief summary", html, "Hello world"].join("\x1f") + "\x1e\n";
+    ["ARTICLE:id-1", "My Article", "https://example.com/post", "My Blog", "https://example.com/feed", "March 1, 2026", "false", "true", "John, Jane", "A brief summary", html, "Hello world"].join("\x1f") + "\x1e\n";
 
   it("parses every field", () => {
     expect(parseFullArticle(row("<p>Hello world</p>"))).toEqual({
@@ -152,7 +152,7 @@ describe("parseFullArticle", () => {
       datePublished: "March 1, 2026",
       read: false,
       starred: true,
-      authors: "John, Jane, ",
+      authors: "John, Jane",
       summary: "A brief summary",
       html: "<p>Hello world</p>",
       text: "Hello world",

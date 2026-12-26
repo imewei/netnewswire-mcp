@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
 import { scripts } from "./scripts.js";
 
 /**
@@ -21,7 +22,7 @@ describe("scripts.markArticles", () => {
       const s = scripts.markArticles(["a", "b"], "starred");
       expect(s).toContain('set wantedIds to {"a", "b"}');
       expect(s).toContain("set starred of (article id wantedId of nthFeed) to true");
-      expect(s).not.toContain("whose");
+      expect(s).not.toContain("nthFeed whose");
     });
 
     it("reads each feed's IDs in one Apple Event", () => {
@@ -40,6 +41,11 @@ describe("scripts.markArticles", () => {
     it("compares IDs case-sensitively", () => {
       // YouTube IDs, for example, can differ only in case.
       expect(scripts.markArticles(["a"], "read")).toContain("considering case");
+      // The feed URL too, and alike for reading and marking: the handler
+      // inherits this from its caller.
+      for (const s of [scripts.markArticles(["a"], "read", "u"), scripts.readArticle("a", "u")]) {
+        expect(s).toMatch(/considering case[\s\S]*my feedsWithUrl\(acct, \{"u"\}\)[\s\S]*end considering/);
+      }
     });
 
     it("wraps the work in `with timeout of 300 seconds`", () => {
@@ -50,15 +56,15 @@ describe("scripts.markArticles", () => {
 
     it("checks every feed, because feeds can share an article ID", () => {
       const s = scripts.markArticles(["abc"], "read");
-      expect(s).toContain("repeat with nthFeed in allFeeds of acct");
+      expect(s).toContain("repeat with nthFeed in (get allFeeds of acct)");
       expect(s).not.toContain("exit repeat");
     });
 
-    it("counts an ID as failed only if no copy of it was marked", () => {
+    it("tells an ID that failed everywhere from one that failed in some feeds", () => {
       const s = scripts.markArticles(["abc"], "read");
       expect(s).toContain("set end of failedIds to wantedId");
       expect(s).toMatch(
-        /if foundIds does not contain \{failedId\} then\s+set end of foundIds to failedId\s+set failCount to failCount \+ 1/
+        /if foundIds contains \{failedId\} then\s+set partialCount to partialCount \+ 1\s+else\s+set failCount to failCount \+ 1/
       );
     });
 
@@ -272,15 +278,15 @@ describe("scripts.getArticles publishedSince", () => {
     // published, then modified, then arrived: any other order stops too early.
     expect(s).toMatch(/return published\s+if modified is not missing value then return modified\s+return arrived/);
     expect(s).toContain("if read of r is false then");
-    expect(s).not.toContain("whose");
+    expect(s).not.toContain("nthFeed whose");
     expect(scripts.getArticles({ unreadOnly: true })).not.toContain("sinceDate");
   });
 
   it("applies the limit per feed, so no feed hides newer articles in another", () => {
     expect(scripts.getArticles({ publishedSince: since })).toMatch(
-      /repeat with nthFeed in allFeeds of acct\s+set articleCount to 0/
+      /repeat with nthFeed in \(get allFeeds of acct\)\s+set feedCount to feedCount \+ 1\s+set articleCount to 0/
     );
-    expect(scripts.getArticles({})).not.toMatch(/nthFeed in allFeeds of acct\s+set articleCount/);
+    expect(scripts.getArticles({})).not.toMatch(/set feedCount to feedCount \+ 1\s+set articleCount/);
   });
 });
 
@@ -290,7 +296,7 @@ describe("scripts.markAllRead", () => {
     expect(s).toContain('repeat with nthFeed in my feedsWithUrl(acct, {"u"})');
     expect(s).toContain("if read of r is false then");
     expect(s).toContain("set read of (article id wantedId of nthFeed) to true");
-    expect(s).not.toContain("whose");
+    expect(s).not.toContain("nthFeed whose");
     expect(s).not.toContain("cutoffDate");
   });
 
@@ -316,20 +322,22 @@ describe("scripts.markAllRead", () => {
     );
   });
 
-  it("leaves feed matching case-insensitive for the other tools", () => {
-    for (const s of [scripts.getArticles({ feedUrl: "u" }), scripts.readArticle("x", "u")]) {
+  it("leaves feed matching case-insensitive for listing and searching", () => {
+    for (const s of [scripts.getArticles({ feedUrl: "u" }), scripts.searchArticles("q", 5, ["u"])]) {
       expect(s).toContain("my feedsWithUrl(acct");
       expect(s).not.toContain("considering case");
     }
   });
 
-  it("stops before the subprocess timeout and says so", () => {
+  it("stops before the client's timeout and says so", () => {
     const s = scripts.markAllRead({ feedUrl: "u" });
     const seconds = Number(s.match(/secondsSince\(startTime\) > (\d+)/)?.[1]);
     expect(seconds).toBeGreaterThan(0);
-    expect(seconds).toBeLessThan(300);
-    expect(s).toContain("if outOfTime then exit repeat");
-    expect(s).toContain('return "MARKED:" & markedCount & "/" & failCount & "/" & outOfTime');
+    expect(seconds).toBeLessThan(240); // Claude Desktop drops the call then
+    // Checked between feeds too: reading feeds takes time even with nothing to mark.
+    expect(s.match(/secondsSince\(startTime\) > \d+/g)).toHaveLength(2);
+    expect(s.match(/if outOfTime then exit repeat/g)).toHaveLength(2);
+    expect(s).toContain('return "MARKED:" & markedCount & "/" & failCount & "/" & outOfTime & "/" & skippedCount');
   });
 
   it("reports an unknown feed or folder, and re-raises systemic errors", () => {
@@ -350,7 +358,7 @@ describe("scripts.readArticle", () => {
     it("looks the article up by ID and reads it as one record", () => {
       const s = scripts.readArticle("abc-123");
       expect(s).toContain('set a to properties of (article id "abc-123" of nthFeed)');
-      expect(s).not.toContain("whose");
+      expect(s).not.toContain("nthFeed whose");
     });
 
     it("wraps the work in `with timeout of 300 seconds`", () => {
@@ -364,13 +372,12 @@ describe("scripts.readArticle", () => {
 
     it("returns early as soon as the matching article is found", () => {
       // readArticle's early-exit shape is `return` from inside the feed
-      // loop the moment a non-empty match comes back — the equivalent of
-      // markArticles' `exit repeat`. Without this, even a successful
+      // loop the moment a match comes back. Without this, even a successful
       // match would keep scanning every remaining feed before answering.
       const s = scripts.readArticle("abc");
       // The return must be assembled from a matched article and live inside the loop body, before the not-found sentinel.
       const notFoundIdx = s.indexOf('"ERROR:Article not found"');
-      const titleReturnIdx = s.indexOf("return my joinRow({id of a, title of a");
+      const titleReturnIdx = s.indexOf('return "ARTICLE:" & my joinRow({id of a, title of a');
       expect(titleReturnIdx).toBeGreaterThan(0);
       expect(notFoundIdx).toBeGreaterThan(titleReturnIdx);
     });
@@ -434,7 +441,7 @@ describe("scripts.readArticle", () => {
   // ── Output contract for parseFullArticle ─────────────────────────────
   it("emits the fields in the order parseFullArticle expects", () => {
     expect(scripts.readArticle("x")).toContain(
-      "{id of a, title of a, url of a, name of nthFeed, url of nthFeed, published date of a, read of a, starred of a, aAuthors, summary of a, html of a, contents of a}"
+      "{id of a, title of a, url of a, name of aFeed, url of aFeed, published date of a, read of a, starred of a, aAuthors, summary of a, html of a, contents of a}"
     );
   });
 });
@@ -481,6 +488,8 @@ describe("generated AppleScript", () => {
       scripts.searchArticles("q"),
       scripts.searchArticles("q", 5, ["u", "v"]),
       scripts.getCurrentArticle(),
+      scripts.subscribe("u"),
+      scripts.subscribe("u", "f"),
     ];
     for (const s of all) {
       const stack: string[] = [];
@@ -496,37 +505,80 @@ describe("generated AppleScript", () => {
 });
 
 describe("scripts.subscribe", () => {
-  it("subscribes at the first account when no folder is given", () => {
-    const s = scripts.subscribe("https://example.com/feed.xml");
-    expect(s).toContain(
-      'make new feed at first account with properties {url:"https://example.com/feed.xml"}'
-    );
+  const url = "https://example.com/feed.xml";
+
+  it("subscribes at the first active account when no folder is given", () => {
+    const s = scripts.subscribe(url);
+    expect(s).toContain("set targetAccount to first account whose active is true");
+    expect(s).toContain(`(make new feed at target with properties {url:"${url}"})`);
   });
 
   it("subscribes inside a named folder when one is given", () => {
-    const s = scripts.subscribe("https://example.com/feed.xml", "Tech");
-    expect(s).toContain('if name of fld is "Tech"');
-    expect(s).toContain(
-      'make new feed at fld with properties {url:"https://example.com/feed.xml"}'
-    );
+    const s = scripts.subscribe(url, "Tech");
+    expect(s).toContain('name of (item i of flds) is "Tech"');
+    expect(s).toContain("set target to item i of flds");
   });
 
-  it("returns ERROR:Folder not found if the named folder doesn't exist", () => {
-    const s = scripts.subscribe("https://example.com/feed.xml", "Missing");
-    expect(s).toContain('return "ERROR:Folder not found"');
+  it("reports a missing folder", () => {
+    expect(scripts.subscribe(url, "Missing")).toContain('return "ERROR:Folder not found.');
   });
 
   it("escapes URLs and folder names containing quotes", () => {
     const s = scripts.subscribe('https://e.com/"x"', 'Bad "Folder"');
-    expect(s).toContain('if name of fld is "Bad \\"Folder\\""');
-    expect(s).toContain(
-      'make new feed at fld with properties {url:"https://e.com/\\"x\\""}'
-    );
+    expect(s).toContain('name of (item i of flds) is "Bad \\"Folder\\""');
+    expect(s).toContain('make new feed at target with properties {url:"https://e.com/\\"x\\""}');
   });
 
-  it("returns the OK sentinel on success", () => {
-    const s = scripts.subscribe("https://example.com/feed.xml");
-    expect(s).toContain('return "OK"');
+  it("uses the new feed, because NetNewsWire answers a failure with nothing", () => {
+    const s = scripts.subscribe(url);
+    expect(s).toMatch(/try\s+set newUrl to url of \(make new feed [\s\S]*return "ERROR:NetNewsWire could not subscribe/);
+    expect(s.indexOf('return "OK:"')).toBeGreaterThan(s.indexOf("return \"ERROR:NetNewsWire could not"));
+  });
+
+  it("checks first whether the account already has the feed", () => {
+    const s = scripts.subscribe(url, "Tech");
+    expect(s.indexOf('return "EXISTS:"')).toBeGreaterThan(0);
+    expect(s.indexOf('return "EXISTS:"')).toBeLessThan(s.indexOf("make new feed"));
+  });
+});
+
+describe("feeds that match nothing or cannot be read", () => {
+  const scoped = [
+    scripts.getArticles({ feedUrl: "u" }),
+    scripts.getArticles({ folderName: "f" }),
+    scripts.markAllRead({ folderName: "f" }),
+    scripts.readArticle("x", "u"),
+    scripts.searchArticles("q", 5, ["u"]),
+  ];
+
+  it("reports a scope without feeds as an error", () => {
+    for (const s of scoped) {
+      expect(s).toContain('if feedCount is 0 then return "ERROR:No matching feed');
+    }
+    for (const s of [scripts.getArticles({}), scripts.readArticle("x"), scripts.searchArticles("q")]) {
+      expect(s).not.toContain("if feedCount is 0");
+    }
+  });
+
+  it("counts a feed that cannot be read", () => {
+    for (const s of [
+      scripts.markArticles(["x"], "read"),
+      scripts.markAllRead({ feedUrl: "u" }),
+      scripts.readArticle("x"),
+      scripts.searchArticles("q"),
+    ]) {
+      expect(s).toContain("set skippedCount to skippedCount + 1");
+    }
+    // -1728 only means that this feed does not have the article.
+    expect(scripts.readArticle("x")).toContain("if errNum is not -1728 then set skippedCount");
+  });
+
+  it("leaves out accounts that are switched off", () => {
+    for (const s of [...scoped, scripts.markArticles(["x"], "read"), scripts.subscribe("u", "f")]) {
+      expect(s).toContain("repeat with acct in (get every account whose active is true)");
+      expect(s).not.toContain("in every account");
+    }
+    expect(scripts.listFeeds()).toContain("in every account");
   });
 });
 
@@ -559,9 +611,8 @@ describe("scripts.searchArticles", () => {
     // empirical confirmation that html contains 8KB-200KB of body bytes for
     // the same feeds where contents was empty) fixes that.
     const s = scripts.searchArticles("foo");
-    // Predicate must live inside a whose-clause (so NNW filters natively),
-    // not in repeat-body conditionals (which would be one Apple Event per
-    // article — the original #6 IPC-blowup shape).
+    // Predicate must live inside a whose-clause, so that NNW filters natively
+    // and only feeds with a match are read whole.
     expect(s).toMatch(/every article of nthFeed whose \(/);
     // All four properties present, order-insensitive.
     expect(s).toContain("title contains searchTerm");
@@ -624,14 +675,11 @@ describe("scripts.searchArticles", () => {
       expect(s).toMatch(/if \(count of \(every article of nthFeed whose \(.*\)\)\) > 0 then/);
     });
 
-    it("does not fetch `contents of a` for every article", () => {
-      // The pre-fix shape was `repeat with a in every article ... set aText to contents of a`,
-      // which made *every* article incur a full-body database read across IPC even
-      // when the article was about to be discarded. After the fix, `contents of a`
-      // should only appear inside the post-filter match-formatting block — not as
-      // an unconditional per-iteration read.
+    it("reads the articles of a feed in one Apple Event", () => {
+      // The pre-fix shape asked for the contents of one article at a time.
       const s = scripts.searchArticles("foo");
-      expect(s).not.toMatch(/repeat with a in every article[\s\S]*set aText to contents of a/);
+      expect(s).toContain("repeat with r in (get properties of every article of nthFeed)");
+      expect(s).not.toContain("repeat with a in every article");
     });
 
     it("attaches an `on error` handler so per-feed errors aren't blindly swallowed", () => {
@@ -648,13 +696,17 @@ describe("scripts.searchArticles", () => {
       }
     });
 
-    it("has early-exit checks at the account and feed loop levels", () => {
-      const s = scripts.searchArticles("foo", 5);
-      const matches = s.match(/if matchCount ≥ maxResults then exit repeat/g);
-      // One before iterating feeds within an account, one before iterating
-      // matches within a feed — without these, a single-match search still
-      // walks the entire library.
-      expect(matches?.length).toBeGreaterThanOrEqual(2);
+    it.each([
+      ["search", scripts.searchArticles("foo", 5), "matchCount ≥ maxResults"],
+      ["get", scripts.getArticles({ limit: 5 }), "articleCount ≥ maxArticles"],
+    ])("%s stops at the account and the feed loop once it has enough", (_name, s, done) => {
+      expect(s).toContain(`(get every account whose active is true)\n      if ${done} then exit repeat`);
+      expect(s).toContain(`(get allFeeds of acct)\n      if ${done} then exit repeat`);
+    });
+
+    it("stops at the folder loop as well", () => {
+      const s = scripts.getArticles({ folderName: "f" });
+      expect(s.match(/if articleCount ≥ maxArticles then exit repeat/g)).toHaveLength(4);
     });
   });
 });
@@ -666,18 +718,34 @@ describe("scripts.searchArticles feedUrls", () => {
       'repeat with nthFeed in my feedsWithUrl(acct, {"https://a.example", "https://b.example/\\"x\\""})'
     );
     expect(s).toContain("if wantedUrls contains {url of r} then");
-    expect(scripts.searchArticles("q")).toContain("repeat with nthFeed in allFeeds of acct");
+    expect(scripts.searchArticles("q")).toContain("repeat with nthFeed in (get allFeeds of acct)");
   });
 });
 
 describe("scripts.getCurrentArticle", () => {
   it("guards against `missing value` when no article is selected", () => {
     const s = scripts.getCurrentArticle();
-    expect(s).toContain('if current article is missing value then return "ERROR:');
+    expect(s).toContain('if openArticle is missing value then return "ERROR:');
   });
 
-  it("references `current article` of the application", () => {
+  it("asks for the current article once, so that two articles cannot be mixed", () => {
     const s = scripts.getCurrentArticle();
-    expect(s).toContain("set a to properties of (current article)");
+    expect(s).toContain("set a to properties of (openArticle)");
+    expect(s.match(/current article/g)).toHaveLength(1);
+  });
+
+  it("joins author names and leaves out empty ones", () => {
+    expect(scripts.getCurrentArticle()).toContain('if authorName is not missing value and authorName is not "" then');
+  });
+});
+
+describe("joinRow", () => {
+  // Runs the handler itself; it needs osascript, but not NetNewsWire.
+  it.runIf(process.platform === "darwin")("keeps separators in a value from faking a record", () => {
+    const script = scripts.getCurrentArticle();
+    const handlers = script.slice(script.indexOf("on joinRow"));
+    const hostile = 'my joinRow({"a" & character id 30 & "ARTICLE:b" & character id 31 & "c", missing value, true, "é"})';
+    const out = execFileSync("/usr/bin/osascript", ["-e", `${hostile}\n${handlers}`], { encoding: "utf8" });
+    expect(out.trimEnd()).toBe("a\uFFFDARTICLE:b\uFFFDc\x1f\x1ftrue\x1fé\x1e");
   });
 });
