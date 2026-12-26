@@ -46,7 +46,7 @@ function note(count: number, what: string): string {
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "NetNewsWire",
-    version: "0.3.0",
+    version: "0.3.1",
   });
 
   registerTools(server);
