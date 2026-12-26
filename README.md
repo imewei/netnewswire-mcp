@@ -6,7 +6,7 @@ An MCP server that connects Claude to [NetNewsWire](https://netnewswire.com/) vi
 
 - **macOS** (uses AppleScript to communicate with NetNewsWire)
 - **NetNewsWire** must be running
-- **Node.js** >= 18.0.0
+- **Node.js** >= 22.0.0
 
 ## Installation
 
@@ -209,7 +209,7 @@ Search has no date filter. For recent articles only, ask for the articles since 
 
 ## Development
 
-The tests need Node.js 20.19 or 22.12 or newer. The server itself runs on 18.
+The tests need Node.js 22.12 or newer.
 
 ```bash
 npm run dev    # Watch mode — recompiles on changes
